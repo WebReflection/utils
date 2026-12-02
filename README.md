@@ -41,6 +41,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[libwabt](./src#libwabt)** - bootstrap the original WABT `libwabt.js` in place to parse, test, and convert WAT ↔ WASM with no extra files; [wat-tag](./src#wat-tag) wraps the common compile-and-instantiate path as a template tag
   * **[map](./src#map)** - native `Map` subclass with [Map `put`](#map-put-convention)
   * **[next-resolver](./src#next-resolver)** - unique ID + promise pairs; the old [next-resolver](https://github.com/WebReflection/next-resolver) module, brought in to drop that package's heavy `@webreflection/utils` dependency and keep size constrained
+  * **[number](./src#number)** - compact, self-describing binary codec for JS numbers and bigints: canonical integer widths, lossless F16/F32/F64 narrowing, and hex bigints beyond 64 bits
   * **[password](./src#password)** - encrypt and decrypt data around a provided password, returning base64 (optionally compressed) or ArrayBuffer
   * **[plain-tag](./src#plain-tag)** - transform a generic template tag into a plain string
   * **[python-tag](./src#python-tag)** - bootstrap Pyodide or MicroPython and run Python via a template tag, a string call, or a bound options tag
@@ -52,7 +53,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[signals](./src#signals)** - minimalistic signals with explicit dependency lists; `Object.is` skips same-value writes (`new Signal(v, true)` / `eager` to notify every write): `signal`, `computed`, `batch`, and `effect`
   * **[state-signals](./src#state-signals)** - [signals](./src#signals) plus `create` / `update` / `raw` helpers that turn plain objects into reactive state, with `subscribe` / `unsubscribe` by property key and `dispose` (also via `using`)
   * **[sticky](./src#sticky)** - keep useful values stable once per realm
-  * **[string](./src#string)** - some utility for common string operations, currently `split(content[, re = /\r?\n/g])` is the only one
+  * **[string](./src#string)** - `split` plus a compact UTF-8 codec (`typed`, `untyped`, `details`) with a [number](#number)-encoded byte-length prefix
   * **[unthenable](./src#unthenable)** - a `Proxy` that can be awaited by filtering `then` accessor
   * **[wat-tag](./src#wat-tag)** - [libwabt](./src#libwabt) as a template tag: pass `features`, `init`, and `import` once, then compile WAT and dispose via `using` or `[Symbol.dispose]()`
   * **[weak](./src#weak)** - import both [weakmap](./src#weakmap) and [weakset](./src#weakset) together when both are needed
