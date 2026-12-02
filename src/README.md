@@ -1298,6 +1298,86 @@ const [next, resolve] = nextResolver(id => `my-logic-${id}`);
 ```
 
 
+## number
+
+A compact, self-describing binary codec for JavaScript numbers and bigints.
+Every value starts with a tag byte that encodes its type and payload width, so
+decoding needs no schema. `NaN` and `±Infinity` are rejected with `undefined`
+instead of being written.
+
+```js
+import { typed, untyped, sizeOf } from '@webreflection/utils/number';
+
+const bytes = typed(0.1); // Uint8Array [67, ...float64 bytes]
+bytes.length;             // 9
+untyped(bytes);           // 0.1
+sizeOf(bytes);            // 9
+
+typed(42).length;               // 2 (U8)
+typed(40_000).length;           // 3 (U16)
+typed(4_000_000_000).length;    // 5 (U32)
+typed(2 ** 32).length;          // 9 (U64)
+typed(0.5).length;              // 3 (F16)
+typed(Math.fround(0.1)).length; // 5 (F32)
+```
+
+Floats are narrowed only when the roundtrip is exact: `F16` when the float16
+probe succeeds, `F32` when `Math.fround` is lossless, otherwise `F64`. `U64`
+and `I64` integers use a float64 payload, so every finite double roundtrips
+bit-exactly, including values beyond `2 ** 53`. Signed zero is preserved.
+
+Bigints within 64 bits use `BU64` / `BI64`; wider values use an ASCII hex
+payload, with the sign carried by the tag, for up to 255 hex chars
+(~1,020 bits):
+
+```js
+typed(2n ** 64n - 1n).length;   // 9 (BU64)
+const wide = typed(2n ** 100n); // [GR8U, 26, ...ascii hex]
+untyped(wide); // 1267650600228229401496703205376n
+```
+
+With a `DataView`, `typed(value, type, byteOffset, dataView)` writes at
+`byteOffset` (relative to the DataView) and returns the bytes written. A
+resizable/growable buffer is grown when needed; the DataView must track the
+buffer length for the new bytes to be visible. `undefined` is returned only
+when the target cannot fit. `untyped(value, byteOffset, dataView)` reads the
+same bytes without copying them into the internal scratch:
+
+```js
+const target = new Uint8Array(64);
+const dataView = new DataView(target.buffer);
+
+const written = typed(0.1, 'number', 8, dataView); // 9
+untyped(target, 8, dataView);                     // 0.1
+```
+
+`sizeOf(value, byteOffset)` is the encoded entry size, handy to advance a
+cursor while decoding:
+
+```js
+const packed = new Uint8Array(64);
+const view = new DataView(packed.buffer);
+
+let offset = 0;
+for (const value of [42, 0.5, 2n ** 100n]) {
+  offset += typed(
+    value,
+    typeof value === 'bigint' ? 'bigint' : 'number',
+    offset,
+    view,
+  );
+}
+
+// decodes 42, 0.5, 2n ** 100n in order
+offset = 0;
+while (offset < packed.length) {
+  const value = untyped(packed, offset);
+  if (value === undefined) break;
+  offset += sizeOf(packed, offset);
+}
+```
+
+
 ## password
 
 Derive an encryption key from a provided password and expose `encrypt` /
@@ -1914,9 +1994,9 @@ Because the sticky logic is intentionally simple, using a "*first come, first se
 
 ## string
 
-Some common string utility optimized for performance or RAM.
+Some common string utilities optimized for performance or RAM.
 
-Currently availble: `split(content[, re = /\r?\n/g])` to loop over each line of a long content (it's a generator, no array bloat):
+`split(content[, re = /\r?\n/g])` loops over each line of a long content (it's a generator, no array bloat):
 
 ```js
 import { split } from '@webreflection/utils/string';
@@ -1925,6 +2005,53 @@ for (const line of split(globalThis.veryLongContent)) {
   if (line === globalThis.word)
     alert('found it!');
 }
+```
+
+### Binary codec
+
+`typed(value)` encodes a string as its [number](#number)-encoded UTF-8 byte
+length followed by the UTF-8 bytes, in one `Uint8Array`. `untyped` reverses it;
+`details` returns `{ length, prefix, size }` and can be passed back to `untyped`
+to avoid parsing the length twice.
+
+```js
+import { typed, untyped, details } from '@webreflection/utils/string';
+
+const bytes = typed('hello'); // [8, 5, 104, 101, 108, 108, 111]
+untyped(bytes);               // 'hello'
+
+const info = details(bytes);  // { length: 5, prefix: 2, size: 7 }
+untyped(bytes, 0, info);      // 'hello'
+```
+
+`size` advances a cursor without extra parsing:
+
+```js
+let offset = 0;
+while (offset < bytes.length) {
+  const info = details(bytes, offset);
+  if (!info) break; // invalid or truncated
+  const text = untyped(bytes, offset, info);
+  offset += info.size;
+}
+```
+
+With a `DataView`, `typed(value, byteOffset, dataView)` writes at `byteOffset`
+and returns the bytes written:
+
+```js
+const target = new Uint8Array(64);
+const dataView = new DataView(target.buffer);
+
+const written = typed('hello', 8, dataView); // 7
+untyped(target, 8);                          // 'hello'
+```
+
+Short ASCII strings (fewer than 63 UTF-16 units) are copied straight into the
+target with no `TextEncoder` allocation; for that path a resizable/growable
+buffer is grown to the exact size. Other strings use `TextEncoder.encodeInto`
+and need 5 bytes of headroom at `byteOffset` for the number prefix reserve.
+`untyped` and `details` return `undefined` for invalid or truncated entries.
 ```
 
 

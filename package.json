@@ -54,6 +54,7 @@
     "./json-storage": "./types/json/storage.d.ts",
     "./map": "./types/map.d.ts",
     "./next-resolver": "./types/next-resolver.d.ts",
+    "./number": "./types/number.d.ts",
     "./password": "./types/password.d.ts",
     "./patch/dispose": "./types/patch/dispose.d.ts",
     "./patch/set-union": "./types/patch/set-union.d.ts",
@@ -293,6 +294,10 @@
       "types": "./types/next-resolver.d.ts",
       "import": "./src/next-resolver.js"
     },
+    "./number": {
+      "types": "./types/number.d.ts",
+      "import": "./src/number.js"
+    },
     "./password": {
       "types": "./types/password.d.ts",
       "import": "./src/password.js"
@@ -438,6 +443,7 @@
     "json-callback",
     "json-storage",
     "map",
+    "number",
     "password",
     "patch",
     "plain-tag",
@@ -460,7 +466,7 @@
   "scripts": {
     "build": "npm run build:types && npm run test",
     "build:libwabt": "./build/libwabt.js",
-    "build:types": "tsc --allowJs --checkJs --declaration --emitDeclarationOnly --stripInternal --outDir types --target es2022 --lib es2025 --module nodenext --moduleResolution nodenext src/*.js src/dom/*.js src/patch/*.js",
+    "build:types": "tsc --allowJs --checkJs --declaration --emitDeclarationOnly --stripInternal --outDir types --target es2022 --lib es2025,dom --module nodenext --moduleResolution nodenext src/*.js src/dom/*.js src/patch/*.js",
     "coverage": "mkdir -p ./coverage; c8 report --reporter=text-lcov > ./coverage/lcov.info",
     "fetch:libwabt": "echo '// @ts-nocheck' > libwabt.js && curl -Ls https://raw.githubusercontent.com/WebAssembly/wabt/refs/heads/main/docs/demo/libwabt.js >> libwabt.js && curl -LO https://raw.githubusercontent.com/WebAssembly/wabt/refs/heads/main/docs/demo/libwabt.wasm && mv libwabt.* src/libwabt/",
     "test": "c8 node --expose-gc --localstorage-file './test/.storage' -e 'let q=Promise.resolve();for(const t of require(`./package.json`).tests)q=q.then(()=>import(`./test/${t}.js`));'"
