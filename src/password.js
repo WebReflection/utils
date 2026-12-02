@@ -1,8 +1,10 @@
 // @ts-check
 
-import encode from './base64/encode.js';
-import decode from './base64/decode.js';
+import b64Encode from './base64/encode.js';
+import b64decode from './base64/decode.js';
 import { object } from './empty.js';
+import { encode, decode } from './text.js';
+import { Uint8Array } from './uint8array.js';
 
 /** @typedef {string | ArrayBufferLike | ArrayBufferView} IO */
 
@@ -15,8 +17,6 @@ const PBKDF2 = 'PBKDF2';
 const { isSafeInteger } = Number;
 const { crypto } = globalThis;
 const { subtle } = crypto;
-const encoder = new TextEncoder;
-const decoder = new TextDecoder;
 
 /**
  * Normalizes textual secrets to Unicode NFC so the same visible password typed
@@ -34,7 +34,7 @@ const normalize = value => typeof value === 'string' ? value.normalize('NFC') : 
  */
 const bytes = value => (
   typeof value === 'string' ?
-    encoder.encode(/** @type {string} */(value)).buffer : (
+    encode(/** @type {string} */(value)).buffer : (
       value instanceof ArrayBuffer ?
         value :
         // @ts-ignore
@@ -218,7 +218,7 @@ export default (
 
       return options?.buffer && !options.format && !options.alphabet ?
         envelope.buffer :
-        encode(envelope, options)
+        b64Encode(envelope, options)
       ;
     },
 
@@ -229,7 +229,7 @@ export default (
      */
     async decrypt(value, options) {
       const raw = typeof value === 'string' ?
-        /** @type {ArrayBuffer} */(await decode(value, { ...options, buffer: true })) :
+        /** @type {ArrayBuffer} */(await b64decode(value, { ...options, buffer: true })) :
         value;
 
       const envelope = new Uint8Array(valid(raw, HEADER_LENGTH + 16, 'AES-GCM envelope'));
@@ -247,7 +247,7 @@ export default (
       );
 
       return options?.alphabet || options?.format || !options?.buffer ?
-        decoder.decode(plain) :
+        decode(plain) :
         plain;
     },
   };
