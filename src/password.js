@@ -19,6 +19,16 @@ const encoder = new TextEncoder;
 const decoder = new TextDecoder;
 
 /**
+ * Normalizes textual secrets to Unicode NFC so the same visible password typed
+ * on devices or keyboards producing different code point sequences yields the
+ * same key material. Binary values are returned unchanged.
+ *
+ * @param {IO} value
+ * @returns {IO}
+ */
+const normalize = value => typeof value === 'string' ? value.normalize('NFC') : value;
+
+/**
  * @param {IO} value
  * @returns {ArrayBuffer}
  */
@@ -101,6 +111,10 @@ export class VersionError extends Error {
  * generic envelope metadata: it can represent pepper, iterations, SHA, format,
  * rotation, or any consumer-owned configuration set.
  *
+ * String passwords and peppers are normalized to Unicode NFC before use, so the
+ * same visible secret typed with different code point sequences derives the
+ * same key. Values passed to `encrypt` are opaque bytes and are not normalized.
+ *
  * @param {IO} password
  * @param {{
  *   SHA?: 256 | 384 | 512,
@@ -132,7 +146,7 @@ export default (
     subtle
       .importKey(
         'raw',
-        valid(bytes(password), 1, 'password'),
+        valid(bytes(normalize(password)), 1, 'password'),
         PBKDF2,
         false,
         ['deriveKey']
@@ -140,7 +154,7 @@ export default (
     subtle
       .importKey(
         'raw',
-        valid(bytes(pepper), 1, 'pepper'),
+        valid(bytes(normalize(pepper)), 1, 'pepper'),
         { name: 'HMAC', hash: 'SHA-256' },
         false,
         ['sign']
@@ -148,7 +162,7 @@ export default (
       .then(pepperKey => subtle.sign(
         'HMAC',
         pepperKey,
-        valid(bytes(password), 1, 'password')
+        valid(bytes(normalize(password)), 1, 'password')
       ))
       .then(pepperedPassword => subtle.importKey(
         'raw',

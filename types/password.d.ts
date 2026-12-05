@@ -21,6 +21,10 @@ export default _default;
  * generic envelope metadata: it can represent pepper, iterations, SHA, format,
  * rotation, or any consumer-owned configuration set.
  *
+ * String passwords and peppers are normalized to Unicode NFC before use, so the
+ * same visible secret typed with different code point sequences derives the
+ * same key. Values passed to `encrypt` are opaque bytes and are not normalized.
+ *
  * @param {IO} password
  * @param {{
  *   SHA?: 256 | 384 | 512,

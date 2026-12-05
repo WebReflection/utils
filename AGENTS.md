@@ -199,7 +199,8 @@ etc. In Node provide a DOM (linkedom/jsdom) or do not import those entries.
   Mobile-first PBKDF2 recommendation: 32,000 iterations. Use 64,000–128,000 where
   stronger work factor is acceptable and 600,000+ for server/high-security profiles.
   Weak-password protection should additionally use a server-only `pepper`; the pepper
-  must remain outside envelopes and the browser. Supports `{ buffer: true }`,
+  must remain outside envelopes and the browser. String passwords and peppers are
+  normalized to Unicode NFC before use. Supports `{ buffer: true }`,
   `{ format }`, and `{ alphabet }` like `base64`.
 - **`json-callback`** / `json/callback` — `toJSONCallback(fn) => source string`;
   normalizes method shorthand to named `function` form so it can be revived.
@@ -289,7 +290,9 @@ consumers.
 - `password`: start with 32,000 PBKDF2 iterations for mobile-first latency. Raise
   to 64,000–128,000 for stronger offline resistance or 600,000+ for server profiles.
   Use a server-only pepper for weak passwords. Encryption and decryption must share
-  iterations and pepper. `version` is an optional
+  iterations and pepper. String secrets are NFC-normalized, so the same visible
+  password matches across keyboards and OSes; plaintext is not normalized.
+  `version` is an optional
   unsigned 32-bit envelope identifier for consumer-owned migration data. It may
   map to pepper, iterations, SHA, format, or combined configuration. Mismatch
   throws `VersionError` with `expected` and `received` fields.
