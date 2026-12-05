@@ -146,6 +146,18 @@ const binaryPassword = password(new TextEncoder().encode('password'), {
 const binaryPepperEncrypted = await binaryPassword.encrypt(source);
 assert(await binaryPassword.decrypt(binaryPepperEncrypted) === source, 'binary password and pepper round trip');
 
+const nfdPassword = 'e\u0301';
+const nfcPassword = '\u00e9';
+assert(nfdPassword !== nfcPassword, 'NFC test passwords differ as raw strings');
+const nfcEnvelope = await password(nfcPassword, { pepper: nfcPassword }).encrypt(source);
+assert(
+  await password(nfdPassword, { pepper: nfdPassword }).decrypt(nfcEnvelope) === source,
+  'NFC-normalized password and pepper match decomposed input'
+);
+
+const nfdSource = 'e\u0301';
+assert(await decrypt(await encrypt(nfdSource)) === nfdSource, 'plaintext is not Unicode-normalized');
+
 let wrongPepperRejected = false;
 try {
   await password('password', { pepper: 'wrong-secret' }).decrypt(stringPepperEncrypted);

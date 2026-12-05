@@ -1301,9 +1301,11 @@ const [next, resolve] = nextResolver(id => `my-logic-${id}`);
 ## password
 
 Derive an encryption key from a provided password and expose `encrypt` /
-`decrypt` helpers that wrap WebCrypto `subtle`. The password itself is used as
-both the raw key material and the PBKDF2 salt, so the same password plus default
-options always yield the same key — and the same ciphertext for identical input.
+`decrypt` helpers that wrap WebCrypto `subtle`. Encryption is authenticated
+AES-GCM: every envelope carries its own random 16-byte PBKDF2 salt and random
+12-byte nonce, so encrypting the same value twice produces different ciphertexts
+even with the same password and options. The password is the raw key material
+from which PBKDF2 derives a per-envelope AES-GCM key.
 
 ```js
 import password from '@webreflection/utils/password';
@@ -1343,10 +1345,14 @@ The `alphabet` option — also from [base64](#base64) — selects a non-default
 `base64url` encoding on `encrypt` and the matching decode on `decrypt`.
 
 The password — a `string`, `ArrayBuffer`, or `ArrayBuffer`-backed view — is the
-sole required argument. The stronger password implementation proposed in
-[PR #13](https://github.com/WebReflection/utils/pull/13) recommends `iterations:
-32000` and `SHA-256`, with optional server-only `pepper` key material combined
-before PBKDF2 and never stored in the envelope.
+sole required argument. String passwords and peppers are normalized to Unicode
+NFC before use, so the same visible password typed on devices or keyboards that
+produce different code point sequences yields the same key. Binary inputs are
+used verbatim. Values passed to `encrypt` are opaque bytes and are **not**
+normalized, so the exact plaintext is round-tripped.
+
+Defaults are `iterations: 32_000` and `SHA: 256`, with an optional server-only
+`pepper` key material combined before PBKDF2 and never stored in the envelope.
 
 ### PBKDF2 iteration guidance
 
@@ -1363,44 +1369,6 @@ benchmark reported roughly 5 ms on an Android 15 flagship.
 - Use the same iteration setting for encryption and decryption. If this setting
   changes, keep it discoverable with a consumer-owned version table or separate
   compatibility policy.
-
-### Envelope version migration
-
-Pass `version` as an unsigned 32-bit integer to identify the configuration used
-by an envelope:
-
-```js
-import password, { VersionError } from '@webreflection/utils/password';
-
-const current = password('secret', {
-  pepper: 'server-pepper',
-  version: 3
-});
-const envelope = await current.encrypt('sensitive value');
-
-try {
-  await current.decrypt(envelope);
-}
-catch (error) {
-  if (error instanceof VersionError) {
-    const config = await lookupConfig(error.received);
-    const plaintext = await password('secret', {
-      iterations: config.iterations,
-      SHA: config.SHA,
-      pepper: await lookupPepper(error.received),
-      version: error.received
-    }).decrypt(envelope);
-
-    // Re-encrypt with the current version after migration.
-  }
-}
-```
-
-`version` is generic envelope metadata. It may represent pepper, iterations,
-SHA, format revision, rotation, or any consumer-owned configuration set. It is
-not assigned meaning by this utility. The value is public, uint32-safe, included
-in AES-GCM additional data, and exposed through `VersionError.expected` and
-`VersionError.received` on mismatch.
 
 ### Envelope version migration
 
@@ -1445,8 +1413,9 @@ decryption.
 
 Desktop and Android benchmark results are recorded in
 [PR #14](https://github.com/WebReflection/utils/pull/14). These are measured
-examples, not guarantees across all devices. The recommendations above describe
-the proposed implementation; they do not change the current released behavior.
+examples, not guarantees across all devices. **32,000 iterations is the current
+default**; the ranges above describe when to choose otherwise, and both sides
+must always use the same configuration.
 
 
 ## plain-tag
