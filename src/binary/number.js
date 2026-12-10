@@ -1,0 +1,200 @@
+import { LITTLE_ENDIAN, VOID, copyLoop, details, grow, view, data } from './utils.js';
+
+const { fround } = Math;
+const { isFinite, isInteger } = Number;
+
+export const CAP_U8 = 2 ** 8;
+const CAP_U16 = CAP_U8 ** 2;
+const CAP_U32 = CAP_U16 ** 2;
+
+const MIN_I8 = -(CAP_U8 / 2);
+const MIN_I16 = -(CAP_U16 / 2);
+const MIN_I32 = -(CAP_U32 / 2);
+
+/**
+ * Writes `n` as F16 at `index`, growing the target when possible.
+ * @param {DataView} dataView
+ * @param {number} index
+ * @param {number} n
+ * @returns {boolean}
+ */
+const setF16 = (dataView, index, n) => {
+  if (data !== dataView && !grow(dataView, index + 2)) return false;
+  dataView.setFloat16(index, n, LITTLE_ENDIAN);
+  return true;
+};
+
+/**
+ * Screens a number and returns what to write out: tag, payload size and payload.
+ * For F16 (including -0) it writes the payload straight into `dataView` at `index`.
+ * @param {number} value
+ * @param {number} index payload offset in dataView
+ * @param {DataView} dataView target for the F16 payload
+ * @returns {{ tag: number, size: number, value: number }|undefined}
+ */
+const parse = (value, index, dataView) => {
+  if (typeof value !== 'number' || !isFinite(value)) return;
+  if (isInteger(value)) {
+    if (value < MIN_I32) return details(I64, 8, value);
+    else if (value < MIN_I16) return details(I32, 4, value);
+    else if (value < MIN_I8) return details(I16, 2, value);
+    else if (value < 0) return details(I8, 1, ~value);
+    // -0 needs a float payload, +0 is a plain U8
+    else if (!value) {
+      if (1 / value > 0) return details(U8, 1, value);
+      if (setF16(dataView, index, value)) return details(F16, 2, value);
+      return;
+    }
+    else if (value < CAP_U8) return details(U8, 1, value);
+    else if (value < CAP_U16) return details(U16, 2, value);
+    else if (value < CAP_U32) return details(U32, 4, value);
+    else return details(U64, 8, value);
+  }
+  else if (fround(value) === value) {
+    if (setF16(dataView, index, value))
+      return dataView.getFloat16(index, LITTLE_ENDIAN) === value ? details(F16, 2, value) : details(F32, 4, value);
+    return;
+  }
+  else return details(F64, 8, value);
+};
+
+/**
+ * @param {Uint8Array} value
+ * @param {number} byteOffset
+ * @param {number} length
+ */
+const copy = (value, byteOffset, length) => {
+  for (let v = 0; v < length; v++)
+    view[v] = value[byteOffset + v];
+};
+
+export const SIGNED = 1 << 0;
+export const FLOAT  = 1 << 1;
+
+export const U8     = 1 << 3;
+export const U16    = 1 << 4;
+export const U32    = 1 << 5;
+export const U64    = 1 << 6;
+
+export const I8     = SIGNED | U8;
+export const I16    = SIGNED | U16;
+export const I32    = SIGNED | U32;
+export const I64    = SIGNED | U64;
+
+export const F16    = FLOAT | I16;
+export const F32    = FLOAT | I32;
+export const F64    = FLOAT | I64;
+
+const SIZES = {
+  __proto__: null,
+  [U8]: 1,
+  [I8]: 1,
+  [U16]: 2,
+  [I16]: 2,
+  [U32]: 4,
+  [I32]: 4,
+  [U64]: 8,
+  [I64]: 8,
+  [F16]: 2,
+  [F32]: 4,
+  [F64]: 8,
+};
+
+/**
+ * Encoded size in bytes of the number starting at `byteOffset`, 0 when invalid.
+ * @param {Uint8Array} value
+ * @param {number} [byteOffset=0]
+ * @returns {number}
+ */
+export const sizeOf = (value, byteOffset = 0) => {
+  const size = SIZES[value?.[byteOffset]];
+  return size ? size + 1 : 0;
+};
+
+/**
+ * Encode a number as a tag byte plus payload.
+ * Without a dataView returns a fresh Uint8Array; with one writes into it,
+ * growing a resizable/growable buffer when needed, and returns the bytes written.
+ * @param {number} number
+ * @param {number} [byteOffset=0] only used when a dataView is provided
+ * @param {DataView} [dataView=data] target for the encoded bytes
+ * @returns {Uint8Array|number|undefined}
+ */
+export const typed = (number, byteOffset = 0, dataView = data) => {
+  const foreign = dataView !== data;
+  // byteOffset indexes the target DataView: no rebase, unlike untyped
+  const offset = foreign ? byteOffset : 0;
+  const i = offset + 1;
+  const info = parse(number, i, dataView);
+  if (!info) return;
+  const { tag, size, value } = info;
+  const total = size + 1;
+  if (foreign && !grow(dataView, offset + total)) return;
+  dataView.setUint8(offset, tag);
+  switch (tag) {
+    case U8:
+    case I8:
+      dataView.setUint8(i, value);
+      break;
+    case U16:
+      dataView.setUint16(i, value, LITTLE_ENDIAN);
+      break;
+    case I16:
+      dataView.setInt16(i, value, LITTLE_ENDIAN);
+      break;
+    case U32:
+      dataView.setUint32(i, value, LITTLE_ENDIAN);
+      break;
+    case I32:
+      dataView.setInt32(i, value, LITTLE_ENDIAN);
+      break;
+    case U64:
+    case I64:
+    case F64:
+      // stored as float64: every finite double roundtrips bit-exactly
+      dataView.setFloat64(i, value, LITTLE_ENDIAN);
+      break;
+    case F32:
+      dataView.setFloat32(i, value, LITTLE_ENDIAN);
+      break;
+  }
+  return foreign ? total : copyLoop(view, total);
+};
+
+/**
+ * Decode a number starting at `byteOffset`, undefined when invalid.
+ * @param {Uint8Array} value
+ * @param {number} [byteOffset=0]
+ * @param {DataView} [dataView=data] over value's buffer; assumed, not validated
+ * @returns {number|undefined}
+ */
+export const untyped = (value, byteOffset = 0, dataView = data) => {
+  const type = value?.[byteOffset];
+  const size = SIZES[type];
+  if (!size || value.length < (byteOffset + 1 + size)) return VOID;
+  let i = byteOffset + 1;
+  if (size > 1) {
+    if (dataView === data) {
+      copy(value, i, size);
+      i = 0;
+    }
+    else {
+      // i indexes into value: rebase it from value coordinates into dataView ones
+      i += value.byteOffset - dataView.byteOffset;
+      if (i < 0 || dataView.byteLength < i + size) return VOID;
+    }
+  }
+  switch (type) {
+    case U8: return value[i];
+    case I8: return ~value[i];
+    case U16: return dataView.getUint16(i, LITTLE_ENDIAN);
+    case I16: return dataView.getInt16(i, LITTLE_ENDIAN);
+    case U32: return dataView.getUint32(i, LITTLE_ENDIAN);
+    case I32: return dataView.getInt32(i, LITTLE_ENDIAN);
+    case U64:
+    case I64:
+    case F64: return dataView.getFloat64(i, LITTLE_ENDIAN);
+    case F32: return dataView.getFloat32(i, LITTLE_ENDIAN);
+    case F16: return dataView.getFloat16(i, LITTLE_ENDIAN);
+  }
+};
