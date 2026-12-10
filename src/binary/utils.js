@@ -1,7 +1,7 @@
 import { range } from '../error.js';
 
 /** @internal */
-export const FALSE     = 0;
+export const FALSE      = 0;
 
 /** @internal */
 export const TRUE       = 1 << 0;
@@ -28,93 +28,130 @@ export const OBJECT     = 1 << 6;
 export const ARRAY      = 1 << 7;
 
 /** @internal */
-export const CUSTOM     = TRUE | NULL | NUMBER | BIGINT | STRING | SYMBOL | OBJECT | ARRAY;
+export const CUSTOM     = OBJECT | ARRAY;
 
 /** @internal */
-export const RECURSIVE = 255;
+export const RECURSIVE  = 255;
 
 /** @internal */
 export const LITTLE_ENDIAN = true;
 
-/** @internal */
-export const { Uint8Array } = globalThis;
-
-/** @internal */
-export const view = new Uint8Array(10);
-
-/** @internal */
-export const data = new DataView(view.buffer);
-
-/**
- * Copy the first `size` bytes of `ref` into `out` with a plain loop.
- * @internal
- * @param {Uint8Array} ref
- * @param {number} size
- * @param {Uint8Array} [out]
- * @returns {Uint8Array}
- */
-export const copyLoop = (ref, size, out = new Uint8Array(size)) => {
-  for (let i = 0; i < size; i++) out[i] = ref[i];
-  return out;
-};
-
-/**
- * Copy `size` bytes from `ref` at `offset` into the shared `view`.
- * @internal
- * @param {Uint8Array} ref
- * @param {number} offset
- * @param {number} size
- */
-export const copyDirect = (ref, offset, size) => {
-  for (let i = 0; i < size; i++) view[i] = ref[offset + i];
-};
-
 const CAP_GROW = 2 ** 16;
 
+const { ceil, min } = Math;
+const { isInteger } = Number;
+const { DataView, Uint8Array } = globalThis;
+
 /**
- * Ensure the buffer can hold `end` bytes from the view base, growing it when
- * it is resizable/growable. Growth is rounded up to the next 64K when possible,
- * capped by the buffer max byte length, to reduce subsequent allocations.
- * Returns false when it cannot.
- * @internal
- * @param {Uint8Array|DataView} view
- * @param {number} end bytes needed from the view base
- * @returns {boolean}
+ * @typedef {Object} Decoder
+ * @property {DataView} data
+ * @property {Uint8Array} view
+ * @property {number} index
  */
-export const grow = ({ buffer, byteLength, byteOffset }, end) => {
-  if (end <= byteLength) return true;
-  const required = byteOffset + end;
-  if (required <= buffer.byteLength) return true;
-  if (required > buffer.maxByteLength) return false;
+
+/**
+ * @typedef {Object} Encoder
+ * @property {DataView} data
+ * @property {Uint8Array} view
+ * @property {number} index
+ * @property {(end: number) => boolean} grow
+ */
+
+/**
+ * Create the shared context used by every binary codec.
+ *
+ * Resize-ability and the maximum byte length are resolved once per instance;
+ * `grow` only checks that `end` fits and, when needed, resizes the buffer.
+ * @param {ArrayBufferLike} buffer
+ * @param {number} byteOffset
+ * @returns {Encoder}
+ */
+export const createContext = (buffer, byteOffset) => {
+  const view = () => new Uint8Array(buffer, byteOffset);
+
   const growable = /** @type {SharedArrayBuffer} */ (buffer).growable;
   const resizable = growable ?? /** @type {ArrayBuffer} */ (buffer).resizable;
-  if (growable || resizable) {
-    const target = Math.min(
-      buffer.maxByteLength,
-      Math.ceil(required / CAP_GROW) * CAP_GROW
-    );
-    if (growable) /** @type {SharedArrayBuffer} */ (buffer).grow(target);
-    else /** @type {ArrayBuffer} */ (buffer).resize(target);
-  }
-  return growable ?? resizable;
-};
+  const maxByteLength = growable || resizable ?
+    /** @type {ArrayBufferLike} */ (buffer).maxByteLength :
+    buffer.byteLength;
 
-export const asSingleValue = (value, index, dataView) => {
-  if (!grow(dataView, index + 1))
-    range(`Single byte does not fit at byte ${index}`);
-  dataView.setUint8(index, value);
-  return 1;
+  const resize = growable ?
+    /** @type {SharedArrayBuffer} */ (buffer).grow :
+    resizable ?
+      /** @type {ArrayBuffer} */ (buffer).resize :
+      null;
+
+  const data = new DataView(buffer, byteOffset);
+
+  const context = {
+    data,
+    index: 0,
+    view: view(),
+    /**
+     * Ensure `end` bytes are available from the DataView start.
+     * Returns false when the buffer is fixed or its maximum byte length is
+     * smaller than needed.
+     * @param {number} end
+     * @returns {boolean}
+     */
+    grow(end) {
+      if (end <= data.byteLength) return true;
+      const required = byteOffset + end;
+      if (!resize || required > maxByteLength) return false;
+      resize.call(buffer, min(
+        maxByteLength,
+        ceil(required / CAP_GROW) * CAP_GROW
+      ));
+      // a Uint8Array view does not track buffer growth, unlike a DataView
+      context.view = view();
+      return true;
+    },
+  };
+
+  return context;
 };
 
 /**
- * @internal
- * @param {number} value
- * @param {number} index
- * @param {DataView} [dataView]
- * @returns {Uint8Array|number|undefined}
+ * Return a `DataView` bounded to the passed view.
+ * @param {Uint8Array} view
+ * @returns {DataView}
  */
-export const encodeValue = (value, index, dataView) => (
-  dataView ?
-    asSingleValue(value, index, dataView) :
-    new Uint8Array([value])
+export const data = ({ buffer, byteOffset, byteLength }) => new DataView(
+  buffer,
+  byteOffset,
+  byteLength
 );
+
+/**
+ * Valid length/size: a non-negative integer number.
+ * @param {number|undefined} value
+ * @returns {boolean}
+ */
+export const isLength = (value) => isInteger(value) && -1 < /** @type {number} */ (value);
+
+/**
+ * Return a `Uint8Array` view of the encoded bytes.
+ * @param {{ data: DataView }} context
+ * @param {number} offset relative to the context view
+ * @param {number} length
+ * @returns {Uint8Array}
+ */
+export const view = ({ data: { buffer, byteOffset } }, offset, length) => new Uint8Array(
+  buffer,
+  byteOffset + offset,
+  length
+);
+
+/**
+ * Write a single kind byte at the current context index.
+ * @param {Encoder} context
+ * @param {number} kind
+ * @returns {void}
+ */
+export const writeKind = (context, kind) => {
+  const index = context.index;
+  if (!context.grow(index + 1))
+    range(`Value does not fit at byte ${index}`);
+  context.view[index] = kind;
+  context.index = index + 1;
+};

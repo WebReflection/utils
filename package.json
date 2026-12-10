@@ -13,6 +13,7 @@
     "./base64/encode": "./types/base64/encode.d.ts",
     "./base64/stream": "./types/base64/stream.d.ts",
     "./base64/transformer": "./types/base64/transformer.d.ts",
+    "./binary": "./types/binary/index.d.ts",
     "./bitwise": "./types/bitwise.d.ts",
     "./bound/once": "./types/bound/once.d.ts",
     "./bound/key": "./types/bound/key.d.ts",
@@ -123,6 +124,10 @@
     "./base64/transformer": {
       "types": "./types/base64/transformer.d.ts",
       "import": "./src/base64/transformer.js"
+    },
+    "./binary": {
+      "types": "./types/binary/index.d.ts",
+      "import": "./src/binary/index.js"
     },
     "./bitwise": {
       "types": "./types/bitwise.d.ts",
@@ -431,6 +436,7 @@
     "ascii",
     "async-accessor",
     "base64",
+    "binary",
     "bitwise",
     "bound-once",
     "bound-key",
@@ -472,7 +478,7 @@
   "scripts": {
     "build": "npm run build:types && npm run test",
     "build:libwabt": "./build/libwabt.js",
-    "build:types": "tsc --allowJs --checkJs --declaration --emitDeclarationOnly --stripInternal --outDir types --target es2022 --lib es2025,dom --module nodenext --moduleResolution nodenext src/*.js src/dom/*.js src/patch/*.js",
+    "build:types": "tsc --allowJs --checkJs --declaration --emitDeclarationOnly --stripInternal --outDir types --target es2022 --lib es2025,dom --module nodenext --moduleResolution nodenext src/*.js src/dom/*.js src/patch/*.js src/binary/*.js",
     "coverage": "mkdir -p ./coverage; c8 report --reporter=text-lcov > ./coverage/lcov.info",
     "fetch:libwabt": "echo '// @ts-nocheck' > libwabt.js && curl -Ls https://raw.githubusercontent.com/WebAssembly/wabt/refs/heads/main/docs/demo/libwabt.js >> libwabt.js && curl -LO https://raw.githubusercontent.com/WebAssembly/wabt/refs/heads/main/docs/demo/libwabt.wasm && mv libwabt.* src/libwabt/",
     "test": "c8 node --expose-gc --localstorage-file './test/.storage' -e 'let q=Promise.resolve();for(const t of require(`./package.json`).tests)q=q.then(()=>import(`./test/${t}.js`));'"

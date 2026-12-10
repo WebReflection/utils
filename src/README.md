@@ -276,6 +276,39 @@ Both `stream` and `Transformer` are also available as standalone subpaths:
 `@webreflection/utils/base64/stream` and `@webreflection/utils/base64/transformer`.
 
 
+## binary
+
+A caller-owned growable binary codec for JSON-shaped object graphs: finite
+numbers, bigint, strings, symbols, booleans, `null`, arrays, plain objects,
+shared references and cycles.
+
+Unlike one-off codecs, `binary` encodes directly into a growable
+`SharedArrayBuffer` or resizable `ArrayBuffer`, grows it in 64 KiB steps when
+needed, and returns a live `Uint8Array` view of the encoded bytes. Decoding the
+view returned by `encode()` reuses the codec's existing `DataView`.
+
+```js
+import binary from '@webreflection/utils/binary';
+
+const buffer = new SharedArrayBuffer(1024, {
+  maxByteLength: 16 * 1024 * 1024,
+});
+
+const codec = binary(buffer);
+const bytes = codec.encode({ text: 'hello', values: [1, 2, 3n] });
+
+codec.decode(bytes); // { text: 'hello', values: [1, 2, 3n] }
+```
+
+`Date` is a built-in custom type and roundtrips as a `Date` instance. Other
+custom types can be added with `codec.register([name, { is, to, from }])`.
+`Map`, `Set` and typed arrays are not supported yet. `toJSON()` is intentionally
+not used: without a matching `fromJSON()` it cannot roundtrip, so types relying
+on it should register explicit `to` / `from` behavior instead. The
+[binary README](./binary/README.md) covers the wire format, custom types,
+symbol semantics, fixed-buffer behavior and the shared-target benchmark.
+
+
 ## bound-once
 
 This is equivalent to **bound**, except each bound method is created only once. It is useful when bound method identity must be preserved across multiple calls.
