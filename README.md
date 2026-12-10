@@ -30,6 +30,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[dom-raf](./src#dom-raf)** - continuous `requestAnimationFrame` loop with a handle exposing per-frame `delta`, a `running` flag, and `cancel` (also implicitly via `cancelAnimationFrame(this)`)
   * **[dom-signals](./src#dom-signals)** - [signals](./src#signals) plus DOM subscribe/unsubscribe via [dom-observer](./src#dom-observer) so detached nodes cannot leak listeners
   * **[empty](./src#empty)** - frozen shared empty references: array, object, or null-prototype object
+  * **[error](./src#error)** - shared one-line helpers that create and throw `Error`, `SyntaxError`, `RangeError`, or `TypeError`
   * **[fetch](./src#fetch)** - proxied `fetch` that exposes Response fields as thenables (`await fetch(url).text`, `await fetch(url).status`)
   * **[global](./src#global)** - lazily trap `globalThis` so native constructors and prototypes cannot be polluted after first access
   * **[has-own](./src#has-own)** - quick polyfill for `Object.hasOwn()` on older browsers

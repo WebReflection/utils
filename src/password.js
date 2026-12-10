@@ -2,6 +2,7 @@
 
 import b64Encode from './base64/encode.js';
 import b64decode from './base64/decode.js';
+import { range, type } from './error.js';
 import { object } from './empty.js';
 import { encode, decode } from './text.js';
 import { Uint8Array } from './uint8array.js';
@@ -53,7 +54,7 @@ const check = (i, kind, lower) => {
     i < lower ||
     i > 0xffffffff
   )
-    throw new RangeError(`Invalid ${kind}`);
+    range(`Invalid ${kind}`);
 };
 
 /**
@@ -76,7 +77,7 @@ const chiperDetails = (additionalData, iv) => ({
  */
 const valid = (buffer, lower, what) => {
   if (buffer.byteLength < lower)
-    throw new TypeError('Invalid ' + what);
+    type('Invalid ' + what);
 
   return buffer;
 };
@@ -137,7 +138,7 @@ export default (
   } = object
 ) => {
   if (SHA !== 256 && SHA !== 384 && SHA !== 512)
-    throw new RangeError('SHA must be 256, 384, or 512');
+    range('SHA must be 256, 384, or 512');
 
   check(iterations, 'iterations', 1);
   check(version, 'version', 0);

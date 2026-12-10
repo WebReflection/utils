@@ -1,6 +1,7 @@
+import { range } from '../error.js';
 import { decode as decodeNumber, encode as encodeNumber, sizeOf as numberSizeOf, U8 } from './number.js';
 import { STRING, Uint8Array, copyLoop, grow } from './utils.js';
-import { bytesLength, decode as decodeText, encode as encodeText, encodeInto } from '../text.js';
+import { decode as decodeText, encode as encodeText } from '../text.js';
 
 const { isInteger } = Number;
 
@@ -39,46 +40,45 @@ export const encode = (value, byteOffset = 0, dataView = void 0) => {
     if (ascii) {
       scratch[2] = length;
       if (!dataView) return size < 34 ? copyLoop(scratch, size) : scratch.slice(0, size);
-      if (!grow(dataView, byteOffset + size)) return;
+      if (!grow(dataView, byteOffset + size))
+        range(`String does not fit at byte ${byteOffset}`);
       copyLoop(scratch, size, new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, size));
       return size;
     }
   }
 
+  const bytes = encodeText(value);
+  const prefix = /** @type {Uint8Array} */ (encodeNumber(bytes.length));
+  prefix[0] = STRING;
+  const total = prefix.length + bytes.length;
+
   if (!dataView) {
-    const bytes = encodeText(value);
-    const prefix = /** @type {Uint8Array} */ (encodeNumber(bytes.length));
-    prefix[0] = STRING;
-    const out = new Uint8Array(prefix.length + bytes.length);
+    const out = new Uint8Array(total);
     out.set(prefix);
     out.set(bytes, prefix.length);
     return out;
   }
 
-  const start = dataView.byteOffset + byteOffset;
-  const bytes = bytesLength(value);
-  const prefix = /** @type {number} */ (encodeNumber(bytes, byteOffset, dataView));
-  if (!prefix) return;
-  dataView.setUint8(byteOffset, STRING);
-  const total = prefix + bytes;
-  if (!grow(dataView, byteOffset + total)) return;
-  const { read, written } = encodeInto(value, new Uint8Array(dataView.buffer, start + prefix, bytes));
-  if (read < value.length || written !== bytes) return;
+  if (!grow(dataView, byteOffset + total))
+    range(`String does not fit at byte ${byteOffset}`);
+  const entry = new Uint8Array(dataView.buffer, dataView.byteOffset + byteOffset, total);
+  entry.set(prefix);
+  entry.set(bytes, prefix.length);
   return total;
 };
 
 /**
  * Decode a string entry with its kind byte, encoded as
  * a number encoding of the utf8 byte length + utf8 bytes.
- * Returns undefined when `details` is invalid or truncated.
+ * Throws TypeError/RangeError when `details` is invalid or truncated.
  * Pass `details(value, byteOffset)` to avoid parsing the length twice.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @param {StringDetails} [info]
- * @returns {string|undefined}
+ * @returns {string}
  */
 export const decode = (value, byteOffset = 0, info = details(value, byteOffset)) => {
-  if (!info) return;
+  if (!info) range(`Invalid string entry at byte ${byteOffset}`);
   const start = byteOffset + info.prefix;
   return decodeText(value.subarray(start, start + info.length));
 };
@@ -91,11 +91,12 @@ export const decode = (value, byteOffset = 0, info = details(value, byteOffset))
  */
 
 /**
- * Encoded details of the string entry at `byteOffset`, undefined when invalid.
+ * Encoded details of the string entry at `byteOffset`.
  * Use `size` to advance a cursor after `decode`; DataView.byteOffset is read-only.
+ * Throws TypeError for an unknown length tag and RangeError when invalid or truncated.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
- * @returns {StringDetails|undefined}
+ * @returns {StringDetails}
  */
 export const details = (value, byteOffset = 0) => {
   const length = /** @type {number} */ (decodeNumber(value, byteOffset));
@@ -103,4 +104,5 @@ export const details = (value, byteOffset = 0) => {
   // a number tag always has a non-zero prefix, and the payload must fit
   if (isLength(length) && (byteOffset + prefix + length) <= value.length)
     return { length, prefix, size: prefix + length };
+  range(`Invalid string entry at byte ${byteOffset}`);
 };

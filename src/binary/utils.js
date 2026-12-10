@@ -1,3 +1,5 @@
+import { range } from '../error.js';
+
 /** @internal */
 export const FALSE     = 0;
 
@@ -35,9 +37,6 @@ export const RECURSIVE = 255;
 export const LITTLE_ENDIAN = true;
 
 /** @internal */
-export const VOID = void 0;
-
-/** @internal */
 export const { Uint8Array } = globalThis;
 
 /** @internal */
@@ -70,15 +69,6 @@ export const copyDirect = (ref, offset, size) => {
   for (let i = 0; i < size; i++) view[i] = ref[offset + i];
 };
 
-/**
- * @internal
- * @param {number} tag
- * @param {number} size payload bytes, excluding the tag byte
- * @param {bigint|string} value
- * @returns {{ tag: number, size: number, value: bigint|string }}
- */
-export const details = (tag, size, value) => ({ tag, size, value });
-
 const CAP_GROW = 2 ** 16;
 
 /**
@@ -110,10 +100,10 @@ export const grow = ({ buffer, byteLength, byteOffset }, end) => {
 };
 
 export const asSingleValue = (value, index, dataView) => {
-  if (grow(dataView, index + 1)) {
-    dataView.setUint8(index, value);
-    return 1;
-  }
+  if (!grow(dataView, index + 1))
+    range(`Single byte does not fit at byte ${index}`);
+  dataView.setUint8(index, value);
+  return 1;
 };
 
 /**

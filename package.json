@@ -42,6 +42,7 @@
     "./dom-signals": "./types/dom/signals.d.ts",
     "./dom/signals": "./types/dom/signals.d.ts",
     "./empty": "./types/empty.d.ts",
+    "./error": "./types/error.d.ts",
     "./fetch": "./types/fetch.d.ts",
     "./global": "./types/global.d.ts",
     "./has-own": "./types/has-own.d.ts",
@@ -238,6 +239,10 @@
     "./empty": {
       "types": "./types/empty.d.ts",
       "import": "./src/empty.js"
+    },
+    "./error": {
+      "types": "./types/error.d.ts",
+      "import": "./src/error.js"
     },
     "./fetch": {
       "types": "./types/fetch.d.ts",
@@ -436,6 +441,7 @@
     "dedent",
     "dom-content",
     "dom-diff",
+    "error",
     "has-own",
     "id",
     "instance-of",

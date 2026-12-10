@@ -1,3 +1,4 @@
+import { type } from '../error.js';
 import { BIGINT, FALSE, NULL, NUMBER, STRING, TRUE, encodeValue } from './utils.js';
 
 import { encode as encodeBigInt, decode as decodeBigInt } from './bigint.js';
@@ -12,8 +13,9 @@ export const encode = (value, dataView, index = 0) => {
     case 'bigint': return encodeBigInt(value, index, dataView);
     case 'object': {
       if (!value) return encodeValue(NULL, index, dataView);
-      return;
+      type(`Unsupported object at byte ${index}`);
     }
+    default: type(`Unsupported value at byte ${index}`);
   }
 };
 
@@ -25,5 +27,6 @@ export const decode = (value, index = 0, dataView) => {
     case NUMBER: return decodeNumber(value, index, dataView);
     case BIGINT: return decodeBigInt(value, index, dataView);
     case STRING: return decodeString(value, index);
+    default: type(`Unknown binary kind at byte ${index}`);
   }
 };

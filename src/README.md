@@ -944,6 +944,30 @@ const items = [...array, 'new'];
 - `nil` — a frozen, shared empty object with a `null` prototype
 
 
+## error
+
+Shared one-line helpers that create and throw the matching native error. They
+keep a single error entry point across the project and avoid repeating
+`throw new …` boilerplate.
+
+```js
+import { error, syntax, range, type } from '@webreflection/utils/error';
+
+try {
+  type('Expected a string');
+}
+catch (thrown) {
+  console.log(thrown instanceof TypeError);
+  // true
+}
+```
+
+- `error(message)` — throws `Error`
+- `syntax(message)` — throws `SyntaxError`
+- `range(message)` — throws `RangeError`
+- `type(message)` — throws `TypeError`
+
+
 ## fetch
 
 A drop-in `fetch` proxy that keeps the usual `Promise<Response>` behavior while

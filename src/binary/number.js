@@ -1,4 +1,5 @@
-import { LITTLE_ENDIAN, NUMBER, VOID, copyDirect, copyLoop, details, grow, view, data } from './utils.js';
+import { range, type } from '../error.js';
+import { LITTLE_ENDIAN, NUMBER, copyDirect, copyLoop, grow, view, data } from './utils.js';
 
 const { fround } = Math;
 const { isFinite, isInteger } = Number;
@@ -25,37 +26,37 @@ const setF16 = (dataView, index, n) => {
 };
 
 /**
- * Screens a number and returns what to write out: tag, payload size and payload.
- * For F16 (including -0) it writes the payload straight into `dataView` at `index`.
+ * Screens a number and returns its tag, writing the payload directly when it
+ * is already known (F16, including -0).
  * @param {number} value
  * @param {number} index payload offset in dataView
  * @param {DataView} dataView target for the F16 payload
- * @returns {{ tag: number, size: number, value: number }|undefined}
+ * @returns {number|undefined}
  */
 const parse = (value, index, dataView) => {
-  if (!isFinite(value)) return;
+  if (!isFinite(value)) type(`Unsupported number at byte ${index - 2}`);
   if (isInteger(value)) {
-    if (value < MIN_I32) return details(I64, 8, value);
-    else if (value < MIN_I16) return details(I32, 4, value);
-    else if (value < MIN_I8) return details(I16, 2, value);
-    else if (value < 0) return details(I8, 1, ~value);
+    if (value < MIN_I32) return I64;
+    else if (value < MIN_I16) return I32;
+    else if (value < MIN_I8) return I16;
+    else if (value < 0) return I8;
     // -0 needs a float payload, +0 is a plain U8
     else if (!value) {
-      if (1 / value > 0) return details(U8, 1, value);
-      if (setF16(dataView, index, value)) return details(F16, 2, value);
-      return;
+      if (1 / value > 0) return U8;
+      if (setF16(dataView, index, value)) return F16;
+      range(`Number does not fit at byte ${index - 2}`);
     }
-    else if (value < CAP_U8) return details(U8, 1, value);
-    else if (value < CAP_U16) return details(U16, 2, value);
-    else if (value < CAP_U32) return details(U32, 4, value);
-    else return details(U64, 8, value);
+    else if (value < CAP_U8) return U8;
+    else if (value < CAP_U16) return U16;
+    else if (value < CAP_U32) return U32;
+    else return U64;
   }
   else if (fround(value) === value) {
     if (setF16(dataView, index, value))
-      return dataView.getFloat16(index, LITTLE_ENDIAN) === value ? details(F16, 2, value) : details(F32, 4, value);
-    return;
+      return dataView.getFloat16(index, LITTLE_ENDIAN) === value ? F16 : F32;
+    range(`Number does not fit at byte ${index - 2}`);
   }
-  else return details(F64, 8, value);
+  else return F64;
 };
 
 export const SIGNED = 1 << 0;
@@ -92,13 +93,18 @@ const SIZES = {
 
 /**
  * Encoded size in bytes of the number entry (kind + tag + payload) starting at `byteOffset`.
+ * Throws TypeError for an unknown tag and RangeError when truncated.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @returns {number}
  */
 export const sizeOf = (value, byteOffset = 0) => {
   const size = SIZES[value?.[byteOffset + 1]];
-  return size ? size + 2 : 0;
+  if (!size) type(`Invalid number tag at byte ${byteOffset + 1}`);
+  const total = size + 2;
+  if (value.length < (byteOffset + total))
+    range(`Truncated number at byte ${byteOffset}`);
+  return total;
 };
 
 /**
@@ -110,11 +116,12 @@ export const sizeOf = (value, byteOffset = 0) => {
  */
 const write = (value, offset, dataView) => {
   const i = offset + 2;
-  const info = parse(value, i, dataView);
-  if (!info) return;
-  const { tag, size, value: payload } = info;
+  const tag = parse(value, i, dataView);
+  const size = SIZES[tag];
   const total = size + 2;
-  if (dataView !== data && !grow(dataView, offset + total)) return;
+  if (dataView !== data && !grow(dataView, offset + total))
+    range(`Number does not fit at byte ${offset}`);
+  const payload = tag === I8 ? ~value : value;
   dataView.setUint8(offset, NUMBER);
   dataView.setUint8(offset + 1, tag);
   switch (tag) {
@@ -161,21 +168,23 @@ export const encode = (number, byteOffset = 0, dataView = data) => {
   // byteOffset indexes the target DataView: no rebase, unlike decode
   const offset = foreign ? byteOffset : 0;
   const total = write(number, offset, dataView);
-  if (!total) return;
   return foreign ? total : copyLoop(view, total);
 };
 
 /**
- * Decode a number entry with its kind byte starting at `byteOffset`, undefined when invalid.
+ * Decode a number entry with its kind byte starting at `byteOffset`.
+ * Throws TypeError for an unknown tag and RangeError when truncated.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @param {DataView} [dataView=data] over value's buffer; assumed, not validated
- * @returns {number|undefined}
+ * @returns {number}
  */
 export const decode = (value, byteOffset = 0, dataView = data) => {
-  const type = value?.[byteOffset + 1];
-  const size = SIZES[type];
-  if (!size || value.length < (byteOffset + 2 + size)) return VOID;
+  const tag = value?.[byteOffset + 1];
+  const size = SIZES[tag];
+  if (!size) type(`Invalid number tag at byte ${byteOffset + 1}`);
+  if (value.length < (byteOffset + 2 + size))
+    range(`Truncated number at byte ${byteOffset}`);
   let i = byteOffset + 2;
   if (size > 1) {
     if (dataView === data) {
@@ -185,10 +194,11 @@ export const decode = (value, byteOffset = 0, dataView = data) => {
     else {
       // i indexes into value: rebase it from value coordinates into dataView ones
       i += value.byteOffset - dataView.byteOffset;
-      if (i < 0 || dataView.byteLength < i + size) return VOID;
+      if (i < 0 || dataView.byteLength < i + size)
+        range(`Truncated number at byte ${byteOffset}`);
     }
   }
-  switch (type) {
+  switch (tag) {
     case U8: return value[i];
     case I8: return ~value[i];
     case U16: return dataView.getUint16(i, LITTLE_ENDIAN);
