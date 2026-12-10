@@ -1,17 +1,15 @@
-import { LITTLE_ENDIAN, VOID, Uint8Array, copyLoop, details, grow, view, data } from './utils.js';
-import { CAP_U8, SIGNED, U8, U16, U32, U64 } from './number.js';
+import { BIGINT, LITTLE_ENDIAN, VOID, Uint8Array, copyDirect, copyLoop, details, grow, view, data } from './utils.js';
+import { CAP_U8, I64, SIGNED, U8, U64 } from './number.js';
 
-const CAP_BU64 = 2n ** 64n;
-const MIN_BI64 = -(CAP_BU64 / 2n);
+const CAP_U64 = 2n ** 64n;
+const MIN_I64 = -(CAP_U64 / 2n);
 
 const { fromCharCode } = String;
 
-export const GR8 = 1 << 7;
+const GR8 = 1 << 7;
 
-export const BU64 = U8 | U16 | U32 | U64;
-export const BI64 = SIGNED | BU64;
-export const GR8U = GR8 | U8;
-export const GR8I = GR8 | SIGNED | U8;
+const GR8U = GR8 | U8;
+const GR8I = GR8 | SIGNED | U8;
 
 /**
  * Screens a bigint and returns what to write out: tag, payload size and payload.
@@ -19,9 +17,8 @@ export const GR8I = GR8 | SIGNED | U8;
  * @returns {{ tag: number, size: number, value: bigint|string }|undefined}
  */
 const parse = (value) => {
-  if (typeof value !== 'bigint') return;
-  if (value >= MIN_BI64 && value < CAP_BU64)
-    return details(value < 0n ? BI64 : BU64, 8, value);
+  if (value >= MIN_I64 && value < CAP_U64)
+    return details(value < 0n ? I64 : U64, 8, value);
   // wider than 64 bit: [tag][chars count][ascii hex], sign carried by the tag
   const negative = value < 0n;
   const digits = (negative ? -value : value).toString(16);
@@ -30,42 +27,32 @@ const parse = (value) => {
     return details(negative ? GR8I : GR8U, digits.length, digits);
 };
 
-/**
- * @param {Uint8Array} value
- * @param {number} byteOffset
- * @param {number} length
- */
-const copy = (value, byteOffset, length) => {
-  for (let v = 0; v < length; v++)
-    view[v] = value[byteOffset + v];
-};
-
 const SIZES = {
   __proto__: null,
-  [BU64]: 8,
-  [BI64]: 8,
+  [U64]: 8,
+  [I64]: 8,
   [GR8I]: 0,
   [GR8U]: 0,
 };
 
 /**
- * Encoded size in bytes of the bigint starting at `byteOffset`, 0 when invalid.
+ * Encoded size in bytes of the bigint entry (kind + tag + payload) starting at `byteOffset`, 0 when invalid.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @returns {number}
  */
 export const sizeOf = (value, byteOffset = 0) => {
-  const size = SIZES[value?.[byteOffset]];
+  const size = SIZES[value?.[byteOffset + 1]];
   if (size === 0) {
-    const length = value[byteOffset + 1];
-    return length ? length + 2 : 0;
+    const length = value[byteOffset + 2];
+    return length ? length + 3 : 0;
   }
-  return size ? size + 1 : 0;
+  return size ? size + 2 : 0;
 };
 
 /**
- * Encode a bigint as a tag byte plus payload: BigUint64/BigInt64 when it fits,
- * otherwise an ascii hex payload.
+ * Encode a bigint entry as a kind byte plus a tag byte and payload:
+ * BigUint64/BigInt64 when it fits, otherwise an ascii hex payload.
  * Without a dataView returns a fresh Uint8Array; with one writes into it,
  * growing a resizable/growable buffer when needed, and returns the bytes written.
  * @param {bigint} value
@@ -73,54 +60,56 @@ export const sizeOf = (value, byteOffset = 0) => {
  * @param {DataView} [dataView=data] target for the encoded bytes
  * @returns {Uint8Array|number|undefined}
  */
-export const typed = (value, byteOffset = 0, dataView = data) => {
+export const encode = (value, byteOffset = 0, dataView = data) => {
   const info = parse(value);
   if (!info) return;
   const { tag, size, value: payload } = info;
   const foreign = dataView !== data;
-  // byteOffset indexes the target DataView: no rebase, unlike untyped
+  // byteOffset indexes the target DataView: no rebase, unlike decoding
   const offset = foreign ? byteOffset : 0;
-  const i = offset + 1;
-  const total = tag & GR8 ? size + 2 : size + 1;
+  const i = offset + 2;
+  const total = tag & GR8 ? size + 3 : size + 2;
   if (foreign && !grow(dataView, offset + total)) return;
-  dataView.setUint8(offset, tag);
-  if (tag === BI64) {
+  dataView.setUint8(offset, BIGINT);
+  dataView.setUint8(offset + 1, tag);
+  if (tag === I64) {
     dataView.setBigInt64(i, /** @type {bigint} */ (payload), LITTLE_ENDIAN);
   }
-  else if (tag === BU64) {
+  else if (tag === U64) {
     dataView.setBigUint64(i, /** @type {bigint} */ (payload), LITTLE_ENDIAN);
   }
   else if (foreign) {
     const digits = /** @type {string} */ (payload);
     dataView.setUint8(i, size);
     for (let j = 0; j < size; j++)
-      dataView.setUint8(j + offset + 2, digits.charCodeAt(j));
+      dataView.setUint8(j + offset + 3, digits.charCodeAt(j));
     return total;
   }
   else {
     const digits = /** @type {string} */ (payload);
-    const out = new Uint8Array(size + 2);
-    out[0] = tag;
-    out[1] = size;
-    for (let j = 0; j < size; j++) out[j + 2] = digits.charCodeAt(j);
+    const out = new Uint8Array(size + 3);
+    out[0] = BIGINT;
+    out[1] = tag;
+    out[2] = size;
+    for (let j = 0; j < size; j++) out[j + 3] = digits.charCodeAt(j);
     return out;
   }
   return foreign ? total : copyLoop(view, total);
 };
 
 /**
- * Decode a bigint starting at `byteOffset`, undefined when invalid.
+ * Decode a bigint entry with its kind byte starting at `byteOffset`, undefined when invalid.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @param {DataView} [dataView=data] over value's buffer; assumed, not validated
  * @returns {bigint|undefined}
  */
-export const untyped = (value, byteOffset = 0, dataView = data) => {
-  const type = value?.[byteOffset];
+export const decode = (value, byteOffset = 0, dataView = data) => {
+  const type = value?.[byteOffset + 1];
   const size = SIZES[type];
   if (!size) {
     if (size !== 0) return VOID;
-    let i = byteOffset + 1;
+    let i = byteOffset + 2;
     const length = value[i++];
     if (!length || value.length < (i + length)) return VOID;
     let digits = '', end = i + length;
@@ -133,9 +122,9 @@ export const untyped = (value, byteOffset = 0, dataView = data) => {
     const big = BigInt('0x' + digits);
     return type === GR8I ? -big : big;
   }
-  let i = byteOffset + 1;
+  let i = byteOffset + 2;
   if (dataView === data) {
-    copy(value, i, size);
+    copyDirect(value, i, size);
     i = 0;
   }
   else {
@@ -143,7 +132,7 @@ export const untyped = (value, byteOffset = 0, dataView = data) => {
     i += value.byteOffset - dataView.byteOffset;
     if (i < 0 || dataView.byteLength < i + size) return VOID;
   }
-  return type === BI64 ?
+  return type === I64 ?
     dataView.getBigInt64(i, LITTLE_ENDIAN) :
     dataView.getBigUint64(i, LITTLE_ENDIAN);
 };

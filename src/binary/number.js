@@ -1,4 +1,4 @@
-import { LITTLE_ENDIAN, VOID, copyLoop, details, grow, view, data } from './utils.js';
+import { LITTLE_ENDIAN, NUMBER, VOID, copyDirect, copyLoop, details, grow, view, data } from './utils.js';
 
 const { fround } = Math;
 const { isFinite, isInteger } = Number;
@@ -33,7 +33,7 @@ const setF16 = (dataView, index, n) => {
  * @returns {{ tag: number, size: number, value: number }|undefined}
  */
 const parse = (value, index, dataView) => {
-  if (typeof value !== 'number' || !isFinite(value)) return;
+  if (!isFinite(value)) return;
   if (isInteger(value)) {
     if (value < MIN_I32) return details(I64, 8, value);
     else if (value < MIN_I16) return details(I32, 4, value);
@@ -56,16 +56,6 @@ const parse = (value, index, dataView) => {
     return;
   }
   else return details(F64, 8, value);
-};
-
-/**
- * @param {Uint8Array} value
- * @param {number} byteOffset
- * @param {number} length
- */
-const copy = (value, byteOffset, length) => {
-  for (let v = 0; v < length; v++)
-    view[v] = value[byteOffset + v];
 };
 
 export const SIGNED = 1 << 0;
@@ -101,18 +91,64 @@ const SIZES = {
 };
 
 /**
- * Encoded size in bytes of the number starting at `byteOffset`, 0 when invalid.
+ * Encoded size in bytes of the number entry (kind + tag + payload) starting at `byteOffset`.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @returns {number}
  */
 export const sizeOf = (value, byteOffset = 0) => {
-  const size = SIZES[value?.[byteOffset]];
-  return size ? size + 1 : 0;
+  const size = SIZES[value?.[byteOffset + 1]];
+  return size ? size + 2 : 0;
 };
 
 /**
- * Encode a number as a tag byte plus payload.
+ * Writes a number (kind + tag + payload) at `offset`, growing the target when possible.
+ * @param {number} value
+ * @param {number} offset kind offset within `dataView`
+ * @param {DataView} dataView
+ * @returns {number|undefined}
+ */
+const write = (value, offset, dataView) => {
+  const i = offset + 2;
+  const info = parse(value, i, dataView);
+  if (!info) return;
+  const { tag, size, value: payload } = info;
+  const total = size + 2;
+  if (dataView !== data && !grow(dataView, offset + total)) return;
+  dataView.setUint8(offset, NUMBER);
+  dataView.setUint8(offset + 1, tag);
+  switch (tag) {
+    case U8:
+    case I8:
+      dataView.setUint8(i, payload);
+      break;
+    case U16:
+      dataView.setUint16(i, payload, LITTLE_ENDIAN);
+      break;
+    case I16:
+      dataView.setInt16(i, payload, LITTLE_ENDIAN);
+      break;
+    case U32:
+      dataView.setUint32(i, payload, LITTLE_ENDIAN);
+      break;
+    case I32:
+      dataView.setInt32(i, payload, LITTLE_ENDIAN);
+      break;
+    case U64:
+    case I64:
+    case F64:
+      // stored as float64: every finite double roundtrips bit-exactly
+      dataView.setFloat64(i, payload, LITTLE_ENDIAN);
+      break;
+    case F32:
+      dataView.setFloat32(i, payload, LITTLE_ENDIAN);
+      break;
+  }
+  return total;
+};
+
+/**
+ * Encode a number entry as a kind byte, a tag byte and a payload.
  * Without a dataView returns a fresh Uint8Array; with one writes into it,
  * growing a resizable/growable buffer when needed, and returns the bytes written.
  * @param {number} number
@@ -120,62 +156,30 @@ export const sizeOf = (value, byteOffset = 0) => {
  * @param {DataView} [dataView=data] target for the encoded bytes
  * @returns {Uint8Array|number|undefined}
  */
-export const typed = (number, byteOffset = 0, dataView = data) => {
+export const encode = (number, byteOffset = 0, dataView = data) => {
   const foreign = dataView !== data;
-  // byteOffset indexes the target DataView: no rebase, unlike untyped
+  // byteOffset indexes the target DataView: no rebase, unlike decode
   const offset = foreign ? byteOffset : 0;
-  const i = offset + 1;
-  const info = parse(number, i, dataView);
-  if (!info) return;
-  const { tag, size, value } = info;
-  const total = size + 1;
-  if (foreign && !grow(dataView, offset + total)) return;
-  dataView.setUint8(offset, tag);
-  switch (tag) {
-    case U8:
-    case I8:
-      dataView.setUint8(i, value);
-      break;
-    case U16:
-      dataView.setUint16(i, value, LITTLE_ENDIAN);
-      break;
-    case I16:
-      dataView.setInt16(i, value, LITTLE_ENDIAN);
-      break;
-    case U32:
-      dataView.setUint32(i, value, LITTLE_ENDIAN);
-      break;
-    case I32:
-      dataView.setInt32(i, value, LITTLE_ENDIAN);
-      break;
-    case U64:
-    case I64:
-    case F64:
-      // stored as float64: every finite double roundtrips bit-exactly
-      dataView.setFloat64(i, value, LITTLE_ENDIAN);
-      break;
-    case F32:
-      dataView.setFloat32(i, value, LITTLE_ENDIAN);
-      break;
-  }
+  const total = write(number, offset, dataView);
+  if (!total) return;
   return foreign ? total : copyLoop(view, total);
 };
 
 /**
- * Decode a number starting at `byteOffset`, undefined when invalid.
+ * Decode a number entry with its kind byte starting at `byteOffset`, undefined when invalid.
  * @param {Uint8Array} value
  * @param {number} [byteOffset=0]
  * @param {DataView} [dataView=data] over value's buffer; assumed, not validated
  * @returns {number|undefined}
  */
-export const untyped = (value, byteOffset = 0, dataView = data) => {
-  const type = value?.[byteOffset];
+export const decode = (value, byteOffset = 0, dataView = data) => {
+  const type = value?.[byteOffset + 1];
   const size = SIZES[type];
-  if (!size || value.length < (byteOffset + 1 + size)) return VOID;
-  let i = byteOffset + 1;
+  if (!size || value.length < (byteOffset + 2 + size)) return VOID;
+  let i = byteOffset + 2;
   if (size > 1) {
     if (dataView === data) {
-      copy(value, i, size);
+      copyDirect(value, i, size);
       i = 0;
     }
     else {
