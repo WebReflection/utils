@@ -1,6 +1,11 @@
 import binary from '../src/binary/index.js';
-import extras from '../src/binary/extras.js';
-import { ARRAY, ASYNC, BIGINT, BUFFER, CUSTOM, DATE, FALSE, NULL, NUMBER, OBJECT, RECURSIVE, STRING, SYMBOL, TRUE, VIEW, createContext, writeKind } from '../src/binary/utils.js';
+import extras, {
+  blob as blobCustom,
+  map as mapCustom,
+  set as setCustom,
+} from '../src/binary/extras.js';
+import { ASCII, ARRAY, ASYNC, BIGINT, BUFFER, CUSTOM, DATE, FALSE, NULL, NUMBER, OBJECT, RECURSIVE, STRING, SYMBOL, TRUE, VIEW, createContext, writeKind } from '../src/binary/utils.js';
+import { viewIds, viewTypes } from '../src/binary/view.js';
 import { I8, U8, U16, U64, encode as encodeNumber } from '../src/binary/number.js';
 import { decode as decodeString, encode as encodeString } from '../src/binary/string.js';
 
@@ -92,13 +97,14 @@ const show = value => {
   throws(TypeError, () => codec.decode(new Uint8Array([NUMBER, 200])));
 }
 
-// bigint widths, wide hex, malformed and truncated entries
+// bigint widths, packed wide bytes, malformed and truncated entries
 {
   const codec = binary(new ArrayBuffer(1 << 16));
   const values = [
     5n, -5n, 2n ** 63n, -(2n ** 63n), 2n ** 64n - 1n,
     2n ** 64n, 2n ** 100n, -(2n ** 100n),
     2n ** 1016n - 1n, -(2n ** 1016n - 1n),
+    2n ** 4096n + 12345n, -(2n ** 4096n + 12345n),
   ];
   for (const value of values) {
     const bytes = codec.encode(value);
@@ -106,15 +112,30 @@ const show = value => {
     assert(same(codec.decode(new Uint8Array(bytes)), value), `fresh bigint ${value}`);
   }
 
-  // 256 hex chars no longer fit the one-byte wide length
-  throws(RangeError, () => codec.encode(2n ** 1020n));
+  // packed raw bytes are about half the old ASCII hex payload
+  assert(codec.encode(2n ** 100n).byteLength === 18, 'packed wide bigint size');
+
+  // wide raw bytes use a number length, so there is no one-byte size cap
+  const huge = 2n ** (2n ** 19n) + 1n;
+  const hugeCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 21 }));
+  assert(hugeCodec.decode(hugeCodec.encode(huge)) === huge, 'huge bigint');
+
   throws(RangeError, () => binary(new ArrayBuffer(4)).encode(5n));
   throws(RangeError, () => codec.decode(new Uint8Array([BIGINT])));
   throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, U64])));
   throws(TypeError, () => codec.decode(new Uint8Array([BIGINT, 200])));
   throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, 0])));
   throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, 1])));
-  throws(SyntaxError, () => codec.decode(new Uint8Array([BIGINT, GR8U, 1, 122])));
+  throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, NUMBER, U8, 0])));
+  throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, NUMBER, U8, 2, 1])));
+  throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, NUMBER, I8, 0])));
+  throws(RangeError, () => codec.decode(new Uint8Array([BIGINT, GR8U, NULL])));
+
+  // raw bytes decode directly from shared/resizable buffers
+  if (typeof SharedArrayBuffer === 'function') {
+    const shared = binary(new SharedArrayBuffer(2, { maxByteLength: 1 << 16 }));
+    assert(shared.decode(shared.encode(2n ** 100n)) === 2n ** 100n, 'wide bigint SharedArrayBuffer');
+  }
 }
 
 // symbols: well-known, global, unique, anonymous, keys and recursion
@@ -129,6 +150,9 @@ const show = value => {
   for (const value of [wellKnown, global, unique, anonymous, longUnique]) {
     const bytes = codec.encode(value);
     assert(bytes[0] === SYMBOL, `symbol kind ${String(value)}`);
+    if (value === wellKnown) {
+      assert(bytes[1] === U8 && bytes[2] === 9, 'short symbol encoding');
+    }
     const decoded = codec.decode(bytes);
     const fresh = codec.decode(new Uint8Array(bytes));
     if (value === wellKnown || value === global) {
@@ -183,9 +207,9 @@ const show = value => {
 
   // recursive symbol key that has not been decoded before (cache miss)
   const symbolBytes = codec.encode(Symbol.iterator);
-  const late = new Uint8Array(9 + symbolBytes.length);
-  late.set([OBJECT, NUMBER, U8, 1, RECURSIVE, NUMBER, U8, 9, NULL], 0);
-  late.set(symbolBytes, 9);
+  const late = new Uint8Array(7 + symbolBytes.length);
+  late.set([OBJECT, U8, 1, RECURSIVE, U8, 7, NULL], 0);
+  late.set(symbolBytes, 7);
   const lateObject = codec.decode(late);
   assert(Object.getOwnPropertySymbols(lateObject)[0] === Symbol.iterator, 'late symbol key');
 }
@@ -244,6 +268,16 @@ const show = value => {
     try { codec.register([['Bad', entry]]); }
     catch (error) { threw = error.constructor === TypeError; }
     assert(threw, 'invalid custom entry');
+  }
+
+  // custom names are non-empty strings, since they are written as STRING keys
+  for (const name of ['', 1, null, Symbol('name')]) {
+    let threw = false;
+    try {
+      codec.register([[name, { is: () => false, to: () => null, from: () => null }]]);
+    }
+    catch (error) { threw = error.constructor === TypeError; }
+    assert(threw, 'invalid custom name');
   }
 
   throws(
@@ -313,9 +347,23 @@ const show = value => {
 {
   const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }));
   assert(codec.register(extras) === codec, 'extras register returns codec');
+  assert(extras.length === 3, 'extras entries');
+  assert(
+    extras[0] === mapCustom && mapCustom[0] === 'Map' &&
+    extras[1] === setCustom && setCustom[0] === 'Set' &&
+    extras[2] === blobCustom && blobCustom[0] === 'Blob',
+    'extras named exports',
+  );
 
   const map = new Map([['a', 1], ['b', 2]]);
   const set = new Set(['x', 'y']);
+
+  // selecting named extras keeps encode synchronous
+  const syncCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }))
+    .register([mapCustom, setCustom]);
+  const syncBytes = syncCodec.encode([map, set]);
+  assert(syncBytes instanceof Uint8Array, 'Map and Set encode synchronously');
+  assert(syncCodec.decode(syncBytes)[0] instanceof Map, 'named Map extra');
 
   const decoded = codec.decode(codec.encode({ map, set }));
   assert(decoded.map instanceof Map, 'Map instance');
@@ -362,7 +410,7 @@ const show = value => {
 
 // async extras: Blob resolves before encode settles
 {
-  const [, blobEntry] = extras.find(([name]) => name === 'Blob');
+  const [, blobEntry] = blobCustom;
   const blob = new Blob(['hello'], { type: 'text/plain' });
 
   assert(blobEntry.is(blob), 'Blob is');
@@ -381,9 +429,9 @@ const show = value => {
   assert(bytes[0] === CUSTOM, 'async custom root');
   assert(bytes.includes(ASYNC), 'async kind');
 
-  // the resolved [buffer, type] intermediate follows the 12-byte root:
-  // [CUSTOM][STRING U8 4]["Blob"][ASYNC][NUMBER U8 0]
-  const payload = binary(new ArrayBuffer(1 << 10)).decode(bytes.subarray(12));
+  // the resolved [buffer, type] intermediate follows the 10-byte root:
+  // [CUSTOM][ASCII 4 "Blob"][ASYNC][U8 0]
+  const payload = binary(new ArrayBuffer(1 << 10)).decode(bytes.subarray(10));
   assert(Array.isArray(payload), 'async intermediate array');
   assert(payload[0] instanceof ArrayBuffer, 'async intermediate buffer');
   assert(payload[1] === 'text/plain', 'async intermediate type');
@@ -410,13 +458,11 @@ const show = value => {
 
   const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
     ['AsyncA', {
-      async: true,
       is: value => value instanceof AsyncA,
       to: value => Promise.resolve(value.value),
       from: value => new AsyncA(value),
     }],
     ['AsyncB', {
-      async: true,
       is: value => value instanceof AsyncB,
       to: value => Promise.resolve(value.value),
       from: value => new AsyncB(value),
@@ -433,7 +479,6 @@ const show = value => {
   class AsyncFail {}
   const rejecting = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
     ['AsyncFail', {
-      async: true,
       is: value => value instanceof AsyncFail,
       to: () => Promise.reject(new Error('rejected')),
       from: () => new AsyncFail,
@@ -530,25 +575,21 @@ const show = value => {
   const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
     ...extras,
     ['Wrap', {
-      async: true,
       is: value => value instanceof Wrap,
       to: async value => ({ blob: value.value }),
       from: value => new Wrap(value.blob),
     }],
     ['Direct', {
-      async: true,
       is: value => value instanceof Direct,
       to: async value => value.value,
       from: value => new Direct(value),
     }],
     ['Ref', {
-      async: true,
       is: value => value instanceof Ref,
       to: async value => value.value,
       from: value => new Ref(value),
     }],
     ['Copy', {
-      async: false,
       is: value => value instanceof Copy,
       to: value => value.value,
       from: value => new Copy([...value]),
@@ -591,28 +632,27 @@ const show = value => {
 
   throws(
     RangeError,
-    () => codec.decode(new Uint8Array([ASYNC, NUMBER, U8, 4])),
+    () => codec.decode(new Uint8Array([ASYNC, U8, 4])),
     'Invalid async index at byte 1',
   );
   throws(
     RangeError,
-    () => codec.decode(new Uint8Array([ASYNC, NUMBER, I8, 0])),
+    () => codec.decode(new Uint8Array([ASYNC, I8, 0])),
     'Invalid async index at byte 1',
   );
-  throws(TypeError, () => codec.decode(new Uint8Array([ASYNC, NUMBER, U8, 0])));
+  throws(TypeError, () => codec.decode(new Uint8Array([ASYNC, U8, 0])));
   throws(
     RangeError,
     () => codec.decode(new Uint8Array([
-      ASYNC, NUMBER, U8, 0,
-      ASYNC, NUMBER, U8, 0,
+      ASYNC, U8, 0,
+      ASYNC, U8, 0,
     ])),
     'Unresolved async dependency',
   );
 
   // sparse async indices are still read in order
   const sparse = createContext(new ArrayBuffer(64), 0);
-  writeKind(sparse, ASYNC);
-  encodeNumber(sparse, 2);
+  encodeNumber(sparse, 2, ASYNC);
   writeKind(sparse, NULL);
   writeKind(sparse, NULL);
   writeKind(sparse, NULL);
@@ -628,7 +668,10 @@ const show = value => {
   for (let i = 0; i < bytes.length; i++) bytes[i] = i + 1;
 
   const view = new Uint8Array(buffer, 3, 7);
-  const decoded = codec.decode(codec.encode(view));
+  const encodedView = codec.encode(view);
+  assert(encodedView[0] === VIEW, 'view kind');
+  assert(encodedView[1] === viewIds.get('Uint8Array'), 'view type id');
+  const decoded = codec.decode(encodedView);
   assert(decoded instanceof Uint8Array, 'view instance');
   assert(decoded.byteOffset === 3, 'view byteOffset');
   assert(decoded.length === 7, 'view length');
@@ -696,6 +739,22 @@ const show = value => {
   assert(empty instanceof Uint8Array && empty.length === 0, 'empty view');
   assert(empty.buffer.byteLength === 0, 'empty view buffer');
 
+  // every view type available in this runtime has a stable id and roundtrips
+  const allBuffer = new ArrayBuffer(64);
+  for (const [name, id] of viewIds) {
+    const View = viewTypes[id];
+    const unit = View.BYTES_PER_ELEMENT ?? 1;
+    const byteOffset = unit * 2;
+    const value = new View(allBuffer, byteOffset, 2);
+    const bytes = codec.encode(value);
+    assert(bytes[0] === VIEW, `view kind ${name}`);
+    assert(bytes[1] === viewIds.get(name), `view id ${name}`);
+    const allDecoded = codec.decode(bytes);
+    assert(allDecoded instanceof View, `view instance ${name}`);
+    assert(allDecoded.byteOffset === byteOffset, `view offset ${name}`);
+    assert(allDecoded.byteLength === value.byteLength, `view bytes ${name}`);
+  }
+
   // a regular view still encodes into a shared target
   const sharedCodec = binary(new SharedArrayBuffer(2, { maxByteLength: 1 << 20 }));
   const sharedDecoded = sharedCodec.decode(sharedCodec.encode(new Uint8Array([4, 5, 6])));
@@ -727,8 +786,9 @@ const show = value => {
   const target = new ArrayBuffer(16, { maxByteLength: 32 });
   throws(TypeError, () => binary(target).encode(new Uint8Array(target)), 'View is the target buffer at byte 0');
 
-  // fixed target too small for the view payload
-  throws(RangeError, () => binary(new ArrayBuffer(32)).encode(view));
+  // fixed target too small for the view header or payload
+  throws(RangeError, () => binary(new ArrayBuffer(1)).encode(new Uint8Array(0)));
+  throws(RangeError, () => binary(new ArrayBuffer(30)).encode(view));
 }
 
 // malformed views and buffers
@@ -748,7 +808,7 @@ const show = value => {
   const entry = (tag, byteOffset, byteLength, bytes = new Uint8Array(4), maxByteLength = 0) => {
     const context = createContext(new ArrayBuffer(1 << 16), 0);
     writeKind(context, VIEW);
-    encodeString(context, tag);
+    writeKind(context, viewIds.get(tag) ?? 255);
     encodeNumber(context, byteOffset);
     encodeNumber(context, byteLength);
     const buffer = bufferEntry(bytes.length, maxByteLength, bytes);
@@ -771,27 +831,36 @@ const show = value => {
   // view entries
   throws(RangeError, () => codec.decode(entry('Nope', 0, 1)), 'Invalid view type at byte 1');
 
-  // the view tag must be a string
+  // the view type id must be present and known
   const tag = createContext(new ArrayBuffer(64), 0);
   writeKind(tag, VIEW);
-  encodeNumber(tag, 1);
   throws(RangeError, () => codec.decode(tag.view.slice(0, tag.index)), 'Invalid view type at byte 1');
+  throws(RangeError, () => codec.decode(new Uint8Array([VIEW, 255])));
 
   // view details must be numbers
   const detail = createContext(new ArrayBuffer(64), 0);
   writeKind(detail, VIEW);
-  encodeString(detail, 'Uint8Array');
+  writeKind(detail, viewIds.get('Uint8Array'));
   writeKind(detail, NULL);
-  throws(RangeError, () => codec.decode(detail.view.slice(0, detail.index)), 'Invalid view detail at byte 14');
+  throws(RangeError, () => codec.decode(detail.view.slice(0, detail.index)), 'Invalid view detail at byte 2');
 
   // the backing buffer must be an ArrayBuffer
   const invalidBuffer = createContext(new ArrayBuffer(64), 0);
   writeKind(invalidBuffer, VIEW);
-  encodeString(invalidBuffer, 'Uint8Array');
+  writeKind(invalidBuffer, viewIds.get('Uint8Array'));
   encodeNumber(invalidBuffer, 0);
   encodeNumber(invalidBuffer, 1);
   writeKind(invalidBuffer, NULL);
   throws(RangeError, () => codec.decode(invalidBuffer.view.slice(0, invalidBuffer.index)), 'Invalid view buffer at byte 1');
+
+  // a view cannot be backed by itself
+  const selfView = createContext(new ArrayBuffer(64), 0);
+  writeKind(selfView, VIEW);
+  writeKind(selfView, viewIds.get('Uint8Array'));
+  encodeNumber(selfView, 0);
+  encodeNumber(selfView, 3);
+  encodeNumber(selfView, 0, RECURSIVE);
+  throws(RangeError, () => codec.decode(selfView.view.slice(0, selfView.index)));
 
   throws(RangeError, () => codec.decode(entry('Uint8Array', -1, 1)), 'Invalid view byteOffset at byte 1');
   throws(RangeError, () => codec.decode(entry('Uint8Array', 0, -1)), 'Invalid view byteLength at byte 1');
@@ -914,10 +983,42 @@ const show = value => {
     assert(same(codec.decode(new Uint8Array(bytes)), value), `fresh string ${value.length}`);
   }
 
+  // short ASCII strings have a dedicated kind and a one-byte length
+  const field = codec.encode('field');
+  assert(field[0] === ASCII, 'ascii kind');
+  assert(field[1] === 5 && field.byteLength === 7, 'ascii header');
+  assert(codec.decode(field) === 'field', 'ascii decode');
+  assert(codec.decode(new Uint8Array([ASCII, 3, 97, 98, 99])) === 'abc', 'manual ascii');
+  assert(codec.decode(new Uint8Array([ASCII, 0])) === '', 'empty ascii');
+  throws(RangeError, () => codec.decode(new Uint8Array([ASCII])));
+  throws(RangeError, () => codec.decode(new Uint8Array([ASCII, 2, 97])));
+
+  // only short ASCII uses the dedicated kind
+  assert(codec.encode('a'.repeat(61))[0] === ASCII, 'ascii threshold');
+  assert(codec.encode('a'.repeat(62))[0] === STRING, 'regular string threshold');
+  assert(codec.encode('é')[0] === STRING, 'non-ascii string kind');
+
+  // tiny strings are cheaper inline than as RECURSIVE references
+  const empty = codec.encode(['', '', '']);
+  assert(empty.byteLength === 9, 'empty strings stay inline');
+  assert(!empty.includes(RECURSIVE), 'empty strings skip the cache');
+  assert(same(codec.decode(empty), ['', '', '']), 'empty strings roundtrip');
+
+  const tiny = codec.encode(['a', 'a', 'ab', 'ab']);
+  assert(tiny.byteLength === 17, 'tiny strings stay inline');
+  assert(!tiny.includes(RECURSIVE), 'tiny strings skip the cache');
+  assert(same(codec.decode(tiny), ['a', 'a', 'ab', 'ab']), 'tiny strings roundtrip');
+
   // fixed targets too small for the fast and general paths
-  throws(RangeError, () => binary(new ArrayBuffer(4)).encode('hi'));
+  throws(RangeError, () => binary(new ArrayBuffer(3)).encode('hi'));
+  const short = binary(new ArrayBuffer(4));
+  assert(short.decode(short.encode('hi')) === 'hi', 'short ascii exact fit');
   throws(RangeError, () => binary(new ArrayBuffer(4)).encode('é'));
   throws(RangeError, () => binary(new ArrayBuffer(100)).encode('a'.repeat(100)));
+
+  // a fixed target that does not fit the optimistic reserve but fits exactly
+  const exact = binary(new ArrayBuffer(120));
+  assert(exact.decode(exact.encode('a'.repeat(100))) === 'a'.repeat(100), 'exact string fit');
 
   // impossible string lengths are rejected before allocation
   const context = createContext(new ArrayBuffer(64), 0);
@@ -965,6 +1066,13 @@ const show = value => {
   const plainCodec = binary(buffer);
   const plain = plainCodec.encode('plain');
   assert(offsetCodec.decode(plain) === 'plain', 'decode same-buffer view at another offset');
+
+  // growth reserves capacity from the absolute buffer start, not the base
+  const growable = new ArrayBuffer(16, { maxByteLength: 1 << 17 });
+  const growCodec = binary(growable, 8);
+  const wide = 'x'.repeat(70_000);
+  assert(growCodec.decode(growCodec.encode(wide)) === wide, 'growth at base offset');
+  assert(growable.byteLength > 70_008, 'base offset growth capacity');
 }
 
 // arrays, objects, recursion, normalization, malformed buffers
@@ -973,7 +1081,7 @@ const show = value => {
   const values = [
     ['a', 'b', 'a'],
     [['a'], 'a', ['b', 'a']],
-    [1, 'a', true, null, 2n, 0.5],
+    [1, 'a', true, false, null, 2n, 0.5],
     [],
     {},
     { a: 1 },
@@ -1037,19 +1145,19 @@ const show = value => {
   assert(Object.getPrototypeOf(decodedProto) === Object.prototype, 'normal prototype');
 
   // central invalid-length/key/offset messages
-  throws(RangeError, () => codec.decode(new Uint8Array([ARRAY, NUMBER, I8, 0])), 'Invalid array length at byte 1');
-  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, NUMBER, I8, 0])), 'Invalid object size at byte 1');
-  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, NUMBER, U8, 1, FALSE])), 'Invalid object key at byte 4');
-  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, NUMBER, U8, 1, NUMBER, U8, 1])), 'Invalid object key at byte 4');
-  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, NUMBER, U8, 1, RECURSIVE, NUMBER, U8, 5])), 'Invalid object key at byte 5');
-  throws(RangeError, () => codec.decode(new Uint8Array([RECURSIVE, NUMBER, U8, 0])), 'Invalid recursive offset at byte 1');
-  throws(RangeError, () => codec.decode(new Uint8Array([RECURSIVE, NUMBER, U8, 4, NUMBER, U8, 1])), 'Invalid recursive offset at byte 1');
+  throws(RangeError, () => codec.decode(new Uint8Array([ARRAY, I8, 0])), 'Invalid array length at byte 1');
+  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, I8, 0])), 'Invalid object size at byte 1');
+  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, U8, 1, FALSE])), 'Invalid object key at byte 3');
+  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, U8, 1, NUMBER, U8, 1])), 'Invalid object key at byte 3');
+  throws(RangeError, () => codec.decode(new Uint8Array([OBJECT, U8, 1, RECURSIVE, U8, 5])), 'Invalid object key at byte 4');
+  throws(RangeError, () => codec.decode(new Uint8Array([RECURSIVE, U8, 0])), 'Invalid recursive offset at byte 1');
+  throws(RangeError, () => codec.decode(new Uint8Array([RECURSIVE, U8, 4, NUMBER, U8, 1])), 'Invalid recursive offset at byte 1');
   throws(TypeError, () => codec.decode(new Uint8Array([200])));
 
   // recursive object key that has not been decoded before (cache miss path)
   const lateKey = codec.decode(new Uint8Array([
-    OBJECT, NUMBER, U8, 1,
-    RECURSIVE, NUMBER, U8, 9,
+    OBJECT, U8, 1,
+    RECURSIVE, U8, 7,
     NULL,
     STRING, U8, 1, 97,
   ]));
@@ -1057,13 +1165,13 @@ const show = value => {
 
   // top-level recursive value (creates the cache and follows the target)
   assert(codec.decode(new Uint8Array([
-    RECURSIVE, NUMBER, U8, 4,
+    RECURSIVE, U8, 3,
     STRING, U8, 1, 97,
   ])) === 'a');
 
   // truncated structures
-  throws(TypeError, () => codec.decode(new Uint8Array([ARRAY, NUMBER, U8, 1])));
-  throws(TypeError, () => codec.decode(new Uint8Array([OBJECT, NUMBER, U8, 1, STRING, U8, 1, 97])));
+  throws(TypeError, () => codec.decode(new Uint8Array([ARRAY, U8, 1])));
+  throws(TypeError, () => codec.decode(new Uint8Array([OBJECT, U8, 1, STRING, U8, 1, 97])));
 }
 
 // resizable and growable buffers, including maxByteLength failures
@@ -1080,6 +1188,112 @@ const show = value => {
 
   throws(RangeError, () => binary(new ArrayBuffer(2, { maxByteLength: 3 })).encode('héllo'));
   throws(RangeError, () => binary(new SharedArrayBuffer(2, { maxByteLength: 3 })).encode('héllo'));
+}
+
+// regressions from the codec audit
+{
+  // truncated strings must respect the decoder input boundary
+  const codec = binary(new ArrayBuffer(1 << 10));
+  const hello = codec.encode('hello');
+  throws(RangeError, () => codec.decode(hello.subarray(0, hello.length - 1)));
+  throws(RangeError, () => codec.decode(new Uint8Array(hello).subarray(0, hello.length - 1)));
+
+  // short ASCII decode fast path
+  const ascii = 'a'.repeat(31);
+  assert(codec.decode(codec.encode(ascii)) === ascii, 'short ascii');
+
+  // direct target buffers are refused before reading/writing them
+  const target = new ArrayBuffer(1 << 10);
+  throws(TypeError, () => binary(target).encode(target), 'Buffer is the target buffer at byte 0');
+  if (typeof Buffer === 'function' && Buffer.isBuffer) {
+    throws(
+      TypeError,
+      () => binary(target).encode(Buffer.from(target)),
+      'View is the target buffer at byte 0',
+    );
+  }
+
+  // no F16 partial write on a fixed buffer that cannot fit the F32 entry
+  const fixed = new ArrayBuffer(4);
+  const fixedView = new Uint8Array(fixed);
+  throws(RangeError, () => binary(fixed).encode(Math.fround(0.1)));
+  assert(fixedView.every(byte => byte === 0), 'no partial F16 write');
+
+  // Node/Bun Buffer must not publish its 64 KiB slab
+  if (typeof Buffer === 'function' && Buffer.isBuffer) {
+    const pooled = Buffer.from('hello');
+    const encoded = codec.encode(pooled);
+    assert(encoded.byteLength < 64, 'Buffer does not leak the slab');
+    const decoded = codec.decode(encoded);
+    assert(decoded instanceof Uint8Array, 'Buffer decodes as Uint8Array');
+    assert(new TextDecoder().decode(decoded) === 'hello', 'Buffer bytes');
+  }
+
+  // a self-referential native custom must throw instead of overflowing
+  const extrasCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 16 })).register(extras);
+  const map = new Map;
+  map.set('self', map);
+  const mapBytes = await extrasCodec.encode(map);
+  throws(RangeError, () => extrasCodec.decode(mapBytes));
+
+  // cyclic containers still propagate async dependencies to later customs
+  class Copy {
+    constructor(value) {
+      this.value = value;
+    }
+  }
+
+  const copyCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
+    ...extras,
+    ['Copy', {
+      is: value => value instanceof Copy,
+      to: value => value.value,
+      from: value => ({ blob: value.b.blob, value }),
+    }],
+  ]);
+  const a = {};
+  const b = { a, date: new Date(0) };
+  a.b = b;
+  b.blob = new Blob(['cyclic'], { type: 'text/plain' });
+  const decoded = copyCodec.decode(await copyCodec.encode([b, a, new Copy(a)]));
+  assert(decoded[2].blob instanceof Blob, 'cyclic container async dependency');
+  assert(await decoded[2].blob.text() === 'cyclic', 'cyclic container async value');
+  assert(decoded[2].value === decoded[1], 'cyclic container identity');
+
+  // per-scope tracking cache does not leak dependencies across custom scopes
+  class First {
+    constructor(value) {
+      this.value = value;
+    }
+  }
+  class Second {
+    constructor(value) {
+      this.value = value;
+    }
+  }
+  const scopeCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
+    ...extras,
+    ['First', {
+      is: value => value instanceof First,
+      to: value => [value.value, value.value],
+      from: ([a, b]) => ({ blob: a.blob, same: a === b }),
+    }],
+    ['Second', {
+      is: value => value instanceof Second,
+      to: value => value.value,
+      from: value => ({ blob: value.blob }),
+    }],
+  ]);
+  const scopedShared = { blob: new Blob(['scoped'], { type: 'text/plain' }) };
+  const scoped = scopeCodec.decode(await scopeCodec.encode([
+    scopedShared,
+    new First(scopedShared),
+    new Second(scopedShared),
+  ]));
+  assert(scoped[1].blob instanceof Blob && scoped[1].same, 'same-scope container tracking');
+  assert(scoped[2].blob instanceof Blob, 'new-scope container tracking');
+  assert(await scoped[1].blob.text() === 'scoped', 'same-scope blob value');
+  assert(await scoped[2].blob.text() === 'scoped', 'new-scope blob value');
 }
 
 console.log('binary tests passed');

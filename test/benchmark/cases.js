@@ -20,6 +20,20 @@ const objectLarge = Object.fromEntries(
   ])
 );
 
+const objectRepeated = Array.from({ length: 256 }, (_, i) => ({
+  id: i,
+  name: `record-${i}`,
+  active: i % 2 === 0,
+  score: i / 3,
+  tag: `tag-${i % 8}`,
+}));
+
+// distinct backing buffers, so this mostly measures view/header overhead
+const viewHeavy = Array.from(
+  { length: 128 },
+  (_, i) => new Uint8Array(16).fill(i)
+);
+
 const tree = (depth, breadth, id = 0) => ({
   id,
   label: `node-${id}`,
@@ -130,6 +144,19 @@ export const cases = [
     name: 'object/1K keys',
     scale: 'large',
     value: objectLarge,
+    ...json,
+  },
+  {
+    name: 'object/repeated keys',
+    scale: 'medium',
+    value: objectRepeated,
+    ...json,
+  },
+  {
+    name: 'views/128x16B',
+    scale: 'medium',
+    value: viewHeavy,
+    requires: { views: true },
     ...json,
   },
   {

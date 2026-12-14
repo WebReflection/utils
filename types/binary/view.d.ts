@@ -1,20 +1,29 @@
 export type Encoder = import('./utils.js').Encoder;
 export type Decoder = import('./utils.js').Decoder;
 /**
- * Known native `ArrayBufferView` constructors.
- * @type {Map<string, any>}
+ * Stable wire ids for views available in this runtime. Missing constructors
+ * keep their slot so the remaining ids do not shift.
+ * @type {Map<string, number>}
  */
-export declare const views: Map<string, any>;
+export declare const viewIds: Map<string, number>;
+/** @type {any[]} */
+export declare const viewTypes: any[];
 /**
- * Encode the view entry head as
- * `[VIEW][type][byteOffset][byteLength]`.
- * The backing buffer follows as the next value.
+ * Encode the view entry head. The backing buffer follows as the next value.
  * @param {Encoder} context
  * @param {ArrayBufferView} value
- * @param {string} tag the view `Symbol.toStringTag`
+ * @param {number} id
  * @returns {void}
  */
-export declare const encode: (context: Encoder, value: ArrayBufferView, tag: string) => void;
+export declare const encode: (context: Encoder, value: ArrayBufferView, id: number) => void;
+/**
+ * Encode a zero-offset `Uint8Array` view of `byteLength` bytes, used for
+ * Node/Bun `Buffer` values without allocating an intermediate copy.
+ * @param {Encoder} context
+ * @param {number} byteLength
+ * @returns {void}
+ */
+export declare const encodeBytes: (context: Encoder, byteLength: number) => void;
 export type ViewInfo = {
     View: any;
     byteOffset: number;

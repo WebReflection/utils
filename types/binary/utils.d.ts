@@ -16,6 +16,7 @@ export type Encoder = {
      */
     copy: boolean;
     grow: (end: number) => boolean;
+    sync: () => void;
 };
 /**
  * @typedef {Object} Decoder
@@ -31,6 +32,7 @@ export type Encoder = {
  * @property {number} index
  * @property {boolean} copy strings must be copied before encoding
  * @property {(end: number) => boolean} grow
+ * @property {() => void} sync
  */
 /**
  * Create the shared context used by every binary codec.
@@ -54,16 +56,6 @@ export declare const data: ({ buffer, byteOffset, byteLength }: Uint8Array) => D
  * @returns {boolean}
  */
 export declare const isLength: (value: number | undefined) => boolean;
-/**
- * Return a `Uint8Array` view of the encoded bytes.
- * @param {{ data: DataView }} context
- * @param {number} offset relative to the context view
- * @param {number} length
- * @returns {Uint8Array}
- */
-export declare const view: ({ data: { buffer, byteOffset } }: {
-    data: DataView;
-}, offset: number, length: number) => Uint8Array;
 /**
  * Write a single kind byte at the current context index.
  * @param {Encoder} context

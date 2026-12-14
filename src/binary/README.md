@@ -42,8 +42,8 @@ a live shared buffer:
 
 - **Caller-owned target** — encode into a growable `SharedArrayBuffer` or
   resizable `ArrayBuffer`.
-- **Automatic growth** — resizing is done in 64 KiB steps, capped by
-  `maxByteLength`.
+- **Automatic growth** — growth doubles from the current capacity with a
+  64 KiB floor, capped by `maxByteLength`.
 - **Fixed targets fail loudly** — a fixed buffer that cannot fit the value
   throws a `RangeError`.
 - **Zero-copy output** — `encode()` returns a live `Uint8Array` subarray.
@@ -149,9 +149,10 @@ need no registration.
 Writes one value at the codec base and returns a `Uint8Array` subarray of the
 bytes that were written.
 
-When any registered custom has `async: true`, `encode()` returns a Promise that
-resolves to the same live subarray after the async values have been appended.
-`await` works for both sync and async results.
+When any registered custom `to(value)` returns a thenable, `encode()` returns
+a Promise that resolves to the same live subarray after the async values have
+been appended. No `async` flag is needed; `await` works for both sync and async
+results.
 
 The returned array is a **live view**, not a copy. If it must survive the next
 `encode()`, clone it first:
@@ -188,7 +189,7 @@ codec.register([
 ]);
 ```
 
-- `name` must be a string: it is written into the payload and must be portable.
+- `name` must be a non-empty string: it is written into the payload and must be portable.
 - `is(value)` recognizes the custom type.
 - `to(value)` returns an intermediate value supported by the codec.
 - `from(intermediate)` reconstructs the custom value.
@@ -213,8 +214,8 @@ string, and does not need an extra.
 | value | notes |
 | :-- | :-- |
 | finite `number` | canonical integer width, lossless F16/F32/F64 narrowing |
-| `bigint` | 64-bit native payload or wide ASCII hex |
-| `string` | UTF-8, short-ASCII fast path, byte-length prefix |
+| `bigint` | 64-bit native payload or packed wide bytes |
+| `string` | UTF-8, dedicated short-ASCII kind, byte-length prefix |
 | `symbol` | well-known, global, described/uniquely local, anonymous |
 | `boolean`, `null` | one kind byte |
 | `Array` | holes and `undefined` become `null` |
@@ -227,7 +228,7 @@ string, and does not need an extra.
 | cycles | object and array cycles are preserved |
 
 `Date`, `ArrayBuffer`, typed arrays and `DataView` are supported directly.
-`Map` and `Set` are available through `binary/extras`:
+`Map`, `Set` and `Blob` are opt-in through `binary/extras`:
 
 ```js
 import binary from '@webreflection/utils/binary';
@@ -236,7 +237,7 @@ import extras from '@webreflection/utils/binary/extras';
 const codec = binary(buffer).register(extras);
 ```
 
-`Blob` remains out of scope by default and can be registered as a custom type.
+Register only `map` and `set` when `encode()` must stay synchronous.
 
 ### Why not `toJSON`?
 
@@ -262,13 +263,16 @@ numbers, arrays, objects, shared references, other custom types, and so on.
 Repeated custom references use the regular `RECURSIVE` cache and preserve
 identity within the payload.
 
-A custom entry can set `async: true`. Its `to(value)` must then return a
-Promise: the resolved intermediate is appended after the root graph and
-`encode()` resolves once every appended value is written. On the wire the
-intermediate is an `ASYNC` index; `decode()` reads the appended values after
-the root and patches the reference in place, so `from()` receives the resolved
-intermediate. Async values can appear anywhere, including inside synchronous
-custom intermediates such as `Map` or `Set`.
+`to(value)` may return a thenable; it is detected automatically, so no `async`
+flag is required (an `async` property is ignored for compatibility). The
+resolved intermediate is appended after the root graph and `encode()` resolves
+once every appended value is written. On the wire the intermediate is an
+`ASYNC` index; `decode()` reads the appended values after the root and patches
+the reference in place, so `from()` receives the resolved intermediate. Async
+values can appear anywhere, including inside synchronous custom intermediates
+such as `Map` or `Set`. `from()` is always called synchronously by decode; an
+async `from()` would return its Promise as the decoded value instead of being
+awaited.
 
 Because the name is a string on the wire, local symbols and object identities
 do not travel as type names. Use stable application names such as `"Point"` or
@@ -276,10 +280,19 @@ do not travel as type names. Use stable application names such as `"Point"` or
 
 ### Built-in extras
 
-`binary/extras` registers `Map`, `Set` and `Blob`. `Blob` is an async custom
-type: `encode()` resolves after its bytes and type are appended, while
-`decode()` rebuilds it synchronously. All three preserve repeated references
-through the regular `RECURSIVE` cache.
+`binary/extras` exports `map`, `set` and `blob` individually, plus the default
+array that registers all three:
+
+```js
+import extras, { map, set, blob } from '@webreflection/utils/binary/extras';
+
+binary(buffer).register([map, set]); // no Blob, encode stays synchronous
+binary(buffer).register(extras);     // Map, Set and Blob
+```
+
+`Blob` is an async custom type: `encode()` resolves after its bytes and type
+are appended, while `decode()` rebuilds it synchronously. All three preserve
+repeated references through the regular `RECURSIVE` cache.
 
 ### Overriding native entries
 
@@ -287,7 +300,9 @@ Views, `ArrayBuffer` and `Date` are dispatched natively by their
 `Symbol.toStringTag`. A typed array, `ArrayBuffer` or `Date` subclass that
 overrides its tag skips the native entry and falls through to the custom
 registry, where it can get a dedicated `is` / `to` / `from` converter. Native
-`Date` has no tag by default, so an `undefined` tag means `Date`.
+`Date` has no tag by default, so an `undefined` tag means `Date`. Node/Bun
+`Buffer` is the exception: it is always normalized to a portable
+`Uint8Array`, because its prototype is not owned by the application.
 
 ## Wire format
 
@@ -300,24 +315,44 @@ Every entry begins with a kind byte:
 | `NULL` | 2 | none |
 | `NUMBER` | 4 | tag + payload |
 | `BIGINT` | 8 | tag + payload |
-| `STRING` | 16 | number-encoded UTF-8 byte length + bytes |
-| `DATE` | 20 | number encoding of epoch milliseconds |
+| `STRING` | 16 | number payload: UTF-8 byte length, then bytes |
+| `DATE` | 20 | number payload: epoch milliseconds |
+| `ASCII` | 24 | one-byte length + short ASCII bytes |
 | `SYMBOL` | 32 | string encoding of a portable representation |
-| `OBJECT` | 64 | number-encoded size + key/value pairs |
+| `OBJECT` | 64 | number payload: size, then key/value pairs |
 | `BUFFER` | 68 | number-encoded byte length + max byte length + raw bytes |
-| `ARRAY` | 128 | number-encoded length + items |
-| `VIEW` | 132 | view type + byte offset + byte length + buffer entry |
+| `ARRAY` | 128 | number payload: length, then items |
+| `VIEW` | 132 | view type id + byte offset + byte length + buffer entry |
 | `CUSTOM` | 192 | string name + intermediate value |
-| `ASYNC` | 196 | number-encoded async slot index |
-| `RECURSIVE` | 255 | number-encoded byte offset |
+| `ASYNC` | 196 | number payload: async slot index |
+| `RECURSIVE` | 255 | number payload: byte offset |
 
 Numbers use a tag byte whose width bits select `U8`, `I8`, `U16`, `I16`,
 `U32`, `I32`, `U64`, `I64`, `F16`, `F32` or `F64`. Payloads are little-endian.
 `U64`/`I64` integer payloads use the float64 bit pattern so every finite
 JavaScript double roundtrips exactly.
 
-Strings and symbols share the same UTF-8 representation; only the kind byte
-differs. Symbols use a portable prefix:
+`ARRAY`, `OBJECT`, `ASYNC` and `RECURSIVE` fold their kind byte into that
+number entry instead of writing a separate `NUMBER` kind. Their headers are
+therefore `[kind][width tag][payload]`, not
+`[kind][NUMBER][width tag][payload]`.
+
+Short ASCII strings (fewer than 62 UTF-16 code units) use a dedicated kind:
+
+```text
+[ASCII][u8 byte length][ascii bytes]
+```
+
+This saves a byte compared with the generic string header and lets decode read
+the length directly without parsing a nested number entry. Longer or
+non-ASCII strings use:
+
+```text
+[STRING][number byte length][utf8 bytes]
+```
+
+Symbols use the generic string representation with their own kind byte and a
+portable prefix:
 
 ```text
 @name   well-known symbol, e.g. @iterator
@@ -326,19 +361,31 @@ differs. Symbols use a portable prefix:
 ?       Symbol()
 ```
 
-Arrays are encoded as `[ARRAY][length][item...]`; objects as
-`[OBJECT][size][key value...]`; repeated values as
-`[RECURSIVE][offset]`. Offsets are relative to the codec base.
+Arrays are encoded as `[ARRAY][number length][item...]`; objects as
+`[OBJECT][number size][key value...]`; repeated values as
+`[RECURSIVE][number offset]`. Offsets are relative to the codec base.
 
 Typed arrays and `DataView` are encoded as:
 
 ```text
-[VIEW][type][byteOffset][byteLength][buffer...]
+[VIEW][type id][byteOffset][byteLength][buffer...]
 ```
 
-`type` is the view's portable name (`Uint8Array`, `DataView`, ...). The backing
-buffer follows as a normal value, so it can be shared through `RECURSIVE` with
-other views and standalone buffers.
+`type id` is a stable byte, so the view name is never repeated on the wire:
+
+| id | type | id | type |
+| --: | :-- | --: | :-- |
+| 0 | `Int8Array` | 7 | `Float16Array` |
+| 1 | `Uint8Array` | 8 | `Float32Array` |
+| 2 | `Uint8ClampedArray` | 9 | `Float64Array` |
+| 3 | `Int16Array` | 10 | `BigInt64Array` |
+| 4 | `Uint16Array` | 11 | `BigUint64Array` |
+| 5 | `Int32Array` | 12 | `DataView` |
+| 6 | `Uint32Array` | | |
+
+A runtime without `Float16Array` simply cannot encode or decode id `7`; the
+remaining ids do not shift. The backing buffer follows as a normal value, so it
+can be shared through `RECURSIVE` with other views and standalone buffers.
 
 Buffers are encoded as:
 
@@ -355,8 +402,18 @@ view's `byteOffset`, its length, the buffer size and bytes outside the view.
 `Date` entries are encoded as `[DATE][number milliseconds]` and roundtrip as
 `Date` instances.
 
+Bigints outside the signed/unsigned 64-bit range are encoded as:
+
+```text
+[BIGINT][GR8U|GR8I][number byte length][raw bytes]
+```
+
+`GR8U`/`GR8I` carry the sign and `raw bytes` are the big-endian unsigned
+magnitude. The length is a normal number entry, so wide bigints have no
+one-byte size cap and use roughly half the bytes of an ASCII hex payload.
+
 Async custom intermediates are encoded as
-`[CUSTOM][string name][ASYNC][index]`. After the root graph, the resolved
+`[CUSTOM][string name][ASYNC][number index]`. After the root graph, the resolved
 intermediates are appended in index order. Decode reads them sequentially after
 the root and patches every reference; the count is derived from the highest
 `ASYNC` index and extends dynamically if an appended value references a new
@@ -371,11 +428,15 @@ slot.
   Local/unique symbols can only preserve identity through `RECURSIVE`
   references inside the same payload; across payloads they decode as new
   symbols with the same description. `#name` uses the global symbol registry.
-- **Strings**: long strings are encoded once with `TextEncoder#encodeInto`
-  after optimistically reserving `length * 3` bytes. On the Web,
+- **Strings**: short ASCII strings use the one-byte `ASCII` kind and are
+  decoded directly from their short byte range. Other strings use
+  `TextDecoder`. Empty and 1–2 byte strings are always inline because their
+  entry is no larger than a `RECURSIVE` reference. Long strings are encoded once with
+  `TextEncoder#encodeInto` after optimistically reserving `length * 3` bytes.
+  On the Web,
   `TextEncoder#encodeInto` and `TextDecoder#decode` reject
   `SharedArrayBuffer` and resizable `ArrayBuffer` views, so the codec checks
-  that once when it is created and falls back to encoding the string into a
+  that once at module load and falls back to encoding the string into a
   temporary `ArrayBuffer` (and copying decoded string bytes out) only there.
   Numbers, bigints, structure bytes and symbols remain copy-free. The maximum
   single encoded string is `(2 ** 32) / 3 - 10` UTF-16 code units.
@@ -390,12 +451,15 @@ slot.
   `ArrayBuffer` decode to the same buffer instance. A decoded view uses an
   explicit length: JavaScript cannot distinguish a length-tracking view from
   an explicit-length one, so decoded views do not follow later buffer resizes.
-- **Async**: a custom entry with `async: true` appends its resolved
-  intermediate after the root graph. `encode()` returns a Promise only when
-  such entries are present; `decode()` remains synchronous. Async values may
-  appear inside synchronous custom intermediates, and repeated async
-  references preserve identity.
-- **Concurrency**: `encode()` is synchronous unless async entries are present;
+  Node/Bun `Buffer` values are encoded from their own byte range, not the
+  shared 64 KiB slab, and intentionally decode as `Uint8Array`. This native
+  normalization cannot be overridden with `register()`.
+- **Async**: a `to()` returning a thenable appends its resolved intermediate
+  after the root graph. `encode()` returns a Promise only then; `decode()`
+  remains synchronous. Async values may appear inside synchronous custom
+  intermediates, and repeated async references preserve identity. `from()` is
+  never awaited: an async `from()` returns its Promise as the decoded value.
+- **Concurrency**: `encode()` is synchronous unless an async `to()` is present;
   `decode()` is always synchronous. Only one encode may be in progress per
   codec. The codec does not synchronize concurrent producers/consumers of a
   `SharedArrayBuffer`; use `Atomics` or your own protocol around the published
@@ -405,23 +469,22 @@ slot.
 
 ## Performance
 
-The benchmark in [`test/benchmark`](../../test/benchmark/README.md) uses the
-same growable target for every participant, starting at 1 KiB and growing to
-the actual case size.
+The benchmark in [`test/benchmark`](../../test/benchmark/README.md) preallocates
+the same shared target for every participant at 4x the largest encoded payload,
+with the first-message growth path measured separately.
 
 Headlines from the shared-target run:
 
 - this codec is the only full-coverage participant that can grow the target
   automatically;
-- it wins large ASCII strings, array cycles and symbols;
+- it wins short and large ASCII strings, array cycles and symbols;
 - native `v8` and `JSON`, plus optimized CBOR/MessagePack codecs, are faster on
   several plain payloads after they allocate and copy into the target;
 - no case currently wins on encoded size; compact CBOR/MessagePack output is
   smaller.
 
-That is the trade-off: direct growth into a caller-owned shared buffer versus a
-faster allocation-and-copy path that requires the destination capacity up
-front.
+That is the trade-off: direct writes into a caller-owned shared buffer versus a
+faster allocation-and-copy path.
 
 ## Development
 

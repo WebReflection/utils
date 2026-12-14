@@ -283,13 +283,14 @@ numbers, bigint, strings, symbols, booleans, `null`, arrays, plain objects,
 shared references and cycles.
 
 Unlike one-off codecs, `binary` encodes directly into a growable
-`SharedArrayBuffer` or resizable `ArrayBuffer`, grows it in 64 KiB steps when
-needed, and returns a live `Uint8Array` view of the encoded bytes. Decoding the
-view returned by `encode()` reuses the codec's existing `DataView`.
+`SharedArrayBuffer` or resizable `ArrayBuffer`, grows it exponentially from a
+64 KiB floor when needed, and returns a live `Uint8Array` view of the encoded
+bytes. Decoding the view returned by `encode()` reuses the codec's existing
+`DataView`.
 
 On the Web, `TextEncoder#encodeInto` and `TextDecoder#decode` reject
 `SharedArrayBuffer` and resizable `ArrayBuffer` views. The codec checks that
-once when it is created and copies only the string payload through a temporary
+once at module load and copies only the string payload through a temporary
 `ArrayBuffer`; Node uses the direct path.
 
 ```js
@@ -307,8 +308,10 @@ codec.decode(bytes); // { text: 'hello', values: [1, 2, 3n] }
 
 `Date` is native and roundtrips as a `Date` instance. `ArrayBuffer`, typed
 arrays and `DataView` are also native: views preserve their backing buffer,
-byte offset and buffer metadata. `Map`, `Set` and `Blob` can be enabled with
-`binary/extras`:
+byte offset and buffer metadata and use stable one-byte type ids on the wire.
+Wide bigints use packed raw bytes, and short ASCII strings use a dedicated
+kind with a one-byte length. Node/Bun `Buffer` normalizes to `Uint8Array`.
+`Map`, `Set` and `Blob` can be enabled with `binary/extras`:
 
 ```js
 import extras from '@webreflection/utils/binary/extras';
@@ -316,10 +319,11 @@ import extras from '@webreflection/utils/binary/extras';
 const codec = binary(buffer).register(extras);
 ```
 
-`Blob` is async: `encode()` returns a Promise when a Blob is present, while
-`decode()` still resolves the payload synchronously.
+`Blob` is async: `encode()` returns a Promise when a registered `to()` returns a
+thenable, while `decode()` still resolves the payload synchronously. Register
+only `map` and `set` from `binary/extras` when `encode()` must stay synchronous.
 
-Other custom types can be added with `codec.register([name, { is, to, from }])`.
+Other custom types can be added with `codec.register([[name, { is, to, from }]])`.
 `toJSON()` is intentionally not used: without a matching `fromJSON()` it cannot
 roundtrip, so types relying on it should register explicit `to` / `from`
 behavior instead. The [binary README](./binary/README.md) covers the wire

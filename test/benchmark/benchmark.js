@@ -18,6 +18,8 @@ const caseFilter = option('case', '');
 const codecFilter = option('codec', '');
 const targetNs = targetMs * 1e6;
 const MAX_ITERATIONS = 1e6;
+// direct string writers reserve up to 3x their UTF-16 length
+const TARGET_HEADROOM = 4;
 
 const selectedCases = cases.filter(test => (
   (scale === 'all' || test.scale === scale) &&
@@ -134,10 +136,10 @@ const measureView = new Uint8Array(measureBuffer);
 
 for (const test of selectedCases) {
   const sabProbes = Array.from({ length: 3 }, () => coldProbe('sab', test));
-  const sabBuffer = sabProbes[0].buffer;
   const coldSab = median(sabProbes.map(({ cold }) => cold));
+  const coldSabCapacity = sabProbes[0].buffer.byteLength;
 
-  // Grow the real target to the largest encoded payload across participants.
+  // Measure against a preallocated target large enough for every participant.
   let maxLength = 0;
   for (const codec of selectedCodecs) {
     if (!supports(codec, test.requires)) continue;
@@ -149,17 +151,22 @@ for (const test of selectedCases) {
       failures.push({ test, codec, error });
     }
   }
-  if (maxLength > sabBuffer.byteLength)
-    sabBuffer.grow(Math.min(MAX_BYTES, maxLength));
+
+  const targetLength = Math.min(
+    MAX_BYTES,
+    Math.max(INITIAL_BYTES, maxLength * TARGET_HEADROOM)
+  );
+  const sabBuffer = new SharedArrayBuffer(targetLength);
   const sabView = new Uint8Array(sabBuffer);
 
   const abProbes = binarySelected ?
     Array.from({ length: 3 }, () => coldProbe('ab', test)) :
     [];
-  const abBuffer = abProbes[0]?.buffer;
   const coldAb = abProbes.length ?
     median(abProbes.map(({ cold }) => cold)) :
     0;
+  const coldAbCapacity = abProbes[0]?.buffer.byteLength;
+  const abBuffer = abProbes.length ? new ArrayBuffer(targetLength) : null;
 
   const entries = [];
 
@@ -188,6 +195,7 @@ for (const test of selectedCases) {
         ...result,
         capacity: abBuffer.byteLength,
         cold: coldAb,
+        coldCapacity: coldAbCapacity,
       };
     }
     catch (error) {
@@ -203,7 +211,11 @@ for (const test of selectedCases) {
     results.push({
       test,
       entries,
-      sab: { capacity: sabBuffer.byteLength, cold: coldSab },
+      sab: {
+        capacity: sabBuffer.byteLength,
+        cold: coldSab,
+        coldCapacity: coldSabCapacity,
+      },
       ab,
     });
   }
@@ -241,13 +253,14 @@ for (const { entries } of results) {
   }
 }
 
-console.log('# Binary codec benchmark — growable target\n');
+console.log('# Binary codec benchmark — preallocated target\n');
 console.log(`Node ${process.version} on ${process.platform}/${process.arch}`);
 console.log(`Cases: ${results.length} | Codecs: ${selectedCodecs.length} | Samples: ${samples} | Target: ${targetMs} ms`);
 console.log(`Scale: ${scale}${caseFilter ? ` | Case filter: ${caseFilter}` : ''}${codecFilter ? ` | Codec filter: ${codecFilter}` : ''}`);
-console.log(`Each case starts from a fresh ${formatSize(INITIAL_BYTES)} growable buffer, capped at ${formatSize(MAX_BYTES)}.`);
-console.log('`growable` writes into it and grows it directly, `preallocated` writes directly but needs capacity, `copy` allocates then copies into it.');
-console.log('Decoders always read from the shared buffer. First-message growth is reported separately.\n');
+console.log(`Timed cases use a preallocated SharedArrayBuffer with ${TARGET_HEADROOM}x the largest payload, a ${formatSize(INITIAL_BYTES)} minimum and a ${formatSize(MAX_BYTES)} cap.`);
+console.log('The headroom lets direct writers cover their worst-case reservation without measuring growth.');
+console.log('`growable` means the codec can write and grow a target directly, `preallocated` writes directly but needs capacity, `copy` allocates then copies into it.');
+console.log('Decoders always read from the shared buffer. First-message growth from a fresh 1 KiB target is reported separately.\n');
 
 console.log('## Case winners\n');
 console.log('| case | scale | n | total | runner-up | encode | decode | size |');
@@ -353,21 +366,22 @@ if (binarySelected) {
   for (const { test, sab, ab } of results) {
     if (!ab) continue;
     console.log(
-      `| ${test.name} | ${formatTime(sab.cold)} | ${formatSize(sab.capacity)} | ` +
-      `${formatTime(ab.cold)} | ${formatSize(ab.capacity)} |`
+      `| ${test.name} | ${formatTime(sab.cold)} | ${formatSize(sab.coldCapacity)} | ` +
+      `${formatTime(ab.cold)} | ${formatSize(ab.coldCapacity)} |`
     );
   }
 }
 
 console.log('\n## Capabilities\n');
-console.log('| codec | shared target | shared refs | bigint | symbols |');
-console.log('| :-- | :-- | :--: | :--: | :--: |');
+console.log('| codec | shared target | shared refs | bigint | symbols | views |');
+console.log('| :-- | :-- | :--: | :--: | :--: | :--: |');
 for (const codec of selectedCodecs) {
   console.log(
     `| ${codec.name} | ${codec.target} | ` +
     `${codec.supports.identity ? 'yes' : 'no'} | ` +
     `${codec.supports.bigint ? 'yes' : 'no'} | ` +
-    `${codec.supports.symbols ? 'yes' : 'no'} |`
+    `${codec.supports.symbols ? 'yes' : 'no'} | ` +
+    `${codec.supports.views ? 'yes' : 'no'} |`
   );
 }
 

@@ -29,7 +29,7 @@ export const codecs = [
     name: 'utils/binary',
     short: 'binary',
     target: 'growable',
-    supports: { identity: true, bigint: true, symbols: true },
+    supports: { identity: true, bigint: true, symbols: true, views: true },
     create(sharedBuffer, sharedView) {
       const codec = binary(sharedBuffer, 0);
       return {
@@ -42,7 +42,7 @@ export const codecs = [
     name: 'flatted-view',
     short: 'flatted',
     target: 'copy',
-    supports: { identity: true, bigint: true, symbols: true },
+    supports: { identity: true, bigint: true, symbols: true, views: true },
     create(sharedBuffer, sharedView) {
       const copy = createCopy(sharedBuffer, sharedView);
       return {
@@ -55,7 +55,7 @@ export const codecs = [
     name: 'flatted-view (Shared)',
     short: 'flatted/Shared',
     target: 'growable',
-    supports: { identity: true, bigint: true, symbols: true },
+    supports: { identity: true, bigint: true, symbols: true, views: true },
     create(sharedBuffer) {
       const output = new Shared(sharedBuffer, 0);
       return {
@@ -75,7 +75,7 @@ export const codecs = [
     name: 'cbor-x',
     short: 'cbor-x',
     target: 'copy',
-    supports: { identity: false, bigint: true, symbols: false },
+    supports: { identity: false, bigint: true, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const cbor = new Encoder();
       const copy = createCopy(sharedBuffer, sharedView);
@@ -89,7 +89,7 @@ export const codecs = [
     name: 'cbor-x (structuredClone)',
     short: 'cbor-x/clone',
     target: 'copy',
-    supports: { identity: true, bigint: true, symbols: false },
+    supports: { identity: true, bigint: true, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const cbor = new Encoder({ structuredClone: true });
       const copy = createCopy(sharedBuffer, sharedView);
@@ -103,7 +103,7 @@ export const codecs = [
     name: 'cborg',
     short: 'cborg',
     target: 'preallocated',
-    supports: { identity: false, bigint: false, symbols: false },
+    supports: { identity: false, bigint: false, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       return {
         encode: value => cborgEncodeInto(value, sharedView).written,
@@ -115,7 +115,7 @@ export const codecs = [
     name: 'msgpackr',
     short: 'msgpackr',
     target: 'copy',
-    supports: { identity: false, bigint: false, symbols: false },
+    supports: { identity: false, bigint: false, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const msgpack = new Packr();
       const copy = createCopy(sharedBuffer, sharedView);
@@ -129,7 +129,7 @@ export const codecs = [
     name: 'msgpackr (structuredClone)',
     short: 'msgpackr/clone',
     target: 'copy',
-    supports: { identity: true, bigint: true, symbols: false },
+    supports: { identity: true, bigint: true, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const msgpack = new Packr({ structuredClone: true });
       const copy = createCopy(sharedBuffer, sharedView);
@@ -143,7 +143,7 @@ export const codecs = [
     name: '@msgpack/msgpack',
     short: 'msgpack',
     target: 'copy',
-    supports: { identity: false, bigint: false, symbols: false },
+    supports: { identity: false, bigint: false, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const copy = createCopy(sharedBuffer, sharedView);
       return {
@@ -156,7 +156,7 @@ export const codecs = [
     name: 'v8',
     short: 'v8',
     target: 'copy',
-    supports: { identity: true, bigint: true, symbols: false },
+    supports: { identity: true, bigint: true, symbols: false, views: true },
     create(sharedBuffer, sharedView) {
       const copy = createCopy(sharedBuffer, sharedView);
       return {
@@ -169,7 +169,7 @@ export const codecs = [
     name: 'JSON',
     short: 'JSON',
     target: 'copy',
-    supports: { identity: false, bigint: false, symbols: false },
+    supports: { identity: false, bigint: false, symbols: false, views: false },
     create(sharedBuffer, sharedView) {
       const copy = createCopy(sharedBuffer, sharedView);
       return {

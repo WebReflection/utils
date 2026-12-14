@@ -24,6 +24,7 @@
       text: 'héllo 😀',
       ascii: 'plain',
       nested: ['é', 1n, true, null],
+      big: 2n ** 100n,
       date,
       blob,
       blobs: new Set([blob]),
@@ -37,6 +38,7 @@
       decoded.nested[1] === 1n &&
       decoded.nested[2] === true &&
       decoded.nested[3] === null &&
+      decoded.big === 2n ** 100n &&
       decoded.date instanceof Date &&
       decoded.date.getTime() === date.getTime() &&
       decoded.blob instanceof Blob &&
@@ -67,6 +69,32 @@
         const decoded = codec.decode(bytes);
         const fresh = codec.decode(new Uint8Array(bytes));
         log(name, await same(decoded) && await same(fresh) ? 'roundtrip OK' : 'roundtrip MISMATCH');
+      }
+      catch (error) {
+        log(name, error.name, error.message);
+      }
+    }
+
+    // cross-buffer string decoding capability detection
+    const fixedCodec = binary(new ArrayBuffer(128));
+    const resizableCodec = binary(new ArrayBuffer(128, { maxByteLength: 256 }));
+    const fixedBytes = fixedCodec.encode('héllo');
+    const resizableBytes = resizableCodec.encode('héllo');
+    const cross = [
+      ['fixed<-resizable', fixedCodec, resizableBytes],
+      ['resizable<-fixed', resizableCodec, fixedBytes],
+    ];
+    if (typeof SharedArrayBuffer === 'function') {
+      const sharedCodec = binary(new SharedArrayBuffer(128));
+      const sharedBytes = sharedCodec.encode('héllo');
+      cross.push(
+        ['fixed<-shared', fixedCodec, sharedBytes],
+        ['shared<-fixed', sharedCodec, fixedBytes],
+      );
+    }
+    for (const [name, codec, bytes] of cross) {
+      try {
+        log(name, codec.decode(bytes) === 'héllo' ? 'OK' : 'MISMATCH');
       }
       catch (error) {
         log(name, error.name, error.message);

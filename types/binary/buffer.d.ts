@@ -10,13 +10,14 @@ export declare const isShared: (value: unknown) => boolean;
  * Encode a native `ArrayBuffer` entry as
  * `[BUFFER][byteLength][maxByteLength][raw bytes...]`.
  *
- * `maxByteLength` is `0` for a fixed buffer, otherwise the buffer's
+ * A `Uint8Array` payload is also accepted for callers that own the bytes
+ * directly. `maxByteLength` is `0` for a fixed buffer, otherwise the buffer's
  * `maxByteLength` and the decoded buffer is resizable.
  * @param {Encoder} context
- * @param {ArrayBuffer} value
+ * @param {ArrayBuffer|Uint8Array} value
  * @returns {void}
  */
-export declare const encode: (context: Encoder, value: ArrayBuffer) => void;
+export declare const encode: (context: Encoder, value: ArrayBuffer | Uint8Array) => void;
 /**
  * Decode an `ArrayBuffer` entry at the current context index.
  * Throws TypeError/RangeError when invalid or truncated.

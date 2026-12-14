@@ -1,10 +1,10 @@
 import { range, type } from '../error.js';
-import { LITTLE_ENDIAN, NUMBER } from './utils.js';
+import { LITTLE_ENDIAN, NUMBER, invalid as invalidKind } from './utils.js';
 
 /** @typedef {import('./utils.js').Encoder} Encoder */
 /** @typedef {import('./utils.js').Decoder} Decoder */
 
-const { fround } = Math;
+const { f16round, fround } = Math;
 const { isFinite, isInteger } = Number;
 
 export const CAP_U8 = 2 ** 8;
@@ -66,27 +66,12 @@ const invalid = byteOffset => type(`Invalid number tag at byte ${byteOffset}`);
 const unfit = index => range(`Number does not fit at byte ${index}`);
 
 /**
- * Write `n` as F16 at `index`, growing the target when possible.
- * @param {Encoder} context
- * @param {number} index
- * @param {number} n
- * @returns {boolean}
- */
-const setF16 = (context, index, n) => {
-  if (!context.grow(index + 2)) return false;
-  context.data.setFloat16(index, n, LITTLE_ENDIAN);
-  return true;
-};
-
-/**
- * Screen a number and return its tag, writing the F16 payload directly when
- * that is already the final representation (including -0).
- * @param {Encoder} context
+ * Screen a number and return its tag.
  * @param {number} value
  * @param {number} offset kind byte offset
  * @returns {number}
  */
-const parse = (context, value, offset) => {
+const parse = (value, offset) => {
   if (!isFinite(value)) type(`Unsupported number at byte ${offset}`);
   if (isInteger(value)) {
     if (value < MIN_I32) return I64;
@@ -94,21 +79,14 @@ const parse = (context, value, offset) => {
     else if (value < MIN_I8) return I16;
     else if (value < 0) return I8;
     // -0 needs a float payload, +0 is a plain U8
-    else if (!value) {
-      if (1 / value > 0) return U8;
-      if (setF16(context, offset + 2, value)) return F16;
-      return unfit(offset);
-    }
+    else if (!value) return 1 / value > 0 ? U8 : F16;
     else if (value < CAP_U8) return U8;
     else if (value < CAP_U16) return U16;
     else if (value < CAP_U32) return U32;
     else return U64;
   }
   else if (fround(value) === value) {
-    if (setF16(context, offset + 2, value))
-      return context.data.getFloat16(offset + 2, LITTLE_ENDIAN) === value ?
-        F16 : F32;
-    return unfit(offset);
+    return f16round(value) === value ? F16 : F32;
   }
   else return F64;
 };
@@ -123,7 +101,7 @@ const parse = (context, value, offset) => {
  */
 export const encode = (context, value, kind = NUMBER) => {
   const offset = context.index;
-  const tag = parse(context, value, offset);
+  const tag = parse(value, offset);
   // width bits start at bit 3: payload bytes are tag >> 3
   const total = (tag >> 3) + 2;
   if (!context.grow(offset + total)) unfit(offset);
@@ -155,6 +133,9 @@ export const encode = (context, value, kind = NUMBER) => {
     case F64:
       // stored as float64: every finite double roundtrips bit-exactly
       data.setFloat64(i, payload, LITTLE_ENDIAN);
+      break;
+    case F16:
+      data.setFloat16(i, payload, LITTLE_ENDIAN);
       break;
     case F32:
       data.setFloat32(i, payload, LITTLE_ENDIAN);
@@ -191,4 +172,16 @@ export const decode = (context) => {
     case F16: return data.getFloat16(i, LITTLE_ENDIAN);
     default: return data.getFloat64(i, LITTLE_ENDIAN);
   }
+};
+
+/**
+ * Decode a NUMBER-kinded number entry at the current context index.
+ * @param {Decoder} context
+ * @param {string} what invalid-kind label
+ * @returns {number}
+ */
+export const detail = (context, what) => {
+  const at = context.index;
+  if (context.view[at] !== NUMBER) invalidKind(what, at);
+  return decode(context);
 };

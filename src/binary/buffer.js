@@ -1,6 +1,6 @@
 import { range } from '../error.js';
-import { BUFFER, checkLength, detail, invalid, writeKind } from './utils.js';
-import { encode as encodeNumber } from './number.js';
+import { BUFFER, checkLength, invalid, writeKind } from './utils.js';
+import { encode as encodeNumber, detail } from './number.js';
 
 /** @typedef {import('./utils.js').Encoder} Encoder */
 /** @typedef {import('./utils.js').Decoder} Decoder */
@@ -19,20 +19,24 @@ export const isShared = value => /** @type {any} */ (value)[toStringTag] === 'Sh
  * Encode a native `ArrayBuffer` entry as
  * `[BUFFER][byteLength][maxByteLength][raw bytes...]`.
  *
- * `maxByteLength` is `0` for a fixed buffer, otherwise the buffer's
+ * A `Uint8Array` payload is also accepted for callers that own the bytes
+ * directly. `maxByteLength` is `0` for a fixed buffer, otherwise the buffer's
  * `maxByteLength` and the decoded buffer is resizable.
  * @param {Encoder} context
- * @param {ArrayBuffer} value
+ * @param {ArrayBuffer|Uint8Array} value
  * @returns {void}
  */
 export const encode = (context, value) => {
   const length = value.byteLength;
   writeKind(context, BUFFER);
   encodeNumber(context, length);
-  encodeNumber(context, value.resizable ? value.maxByteLength : 0);
+  encodeNumber(context, /** @type {ArrayBuffer} */ (value).resizable ? /** @type {ArrayBuffer} */ (value).maxByteLength : 0);
   if (!context.grow(context.index + length))
     range(`Buffer does not fit at byte ${context.index}`);
-  context.view.set(new Uint8Array(value, 0, length), context.index);
+  context.view.set(
+    value instanceof ArrayBuffer ? new Uint8Array(value) : value,
+    context.index
+  );
   context.index += length;
 };
 

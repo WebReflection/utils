@@ -30,3 +30,10 @@ export declare const encode: (context: Encoder, value: number, kind?: number) =>
  * @returns {number}
  */
 export declare const decode: (context: Decoder) => number;
+/**
+ * Decode a NUMBER-kinded number entry at the current context index.
+ * @param {Decoder} context
+ * @param {string} what invalid-kind label
+ * @returns {number}
+ */
+export declare const detail: (context: Decoder, what: string) => number;

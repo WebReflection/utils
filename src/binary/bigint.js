@@ -1,7 +1,6 @@
 import { range, type } from '../error.js';
-import { BIGINT, LITTLE_ENDIAN, view } from './utils.js';
-import { CAP_U8, I64, SIGNED, U8, U64 } from './number.js';
-import { decode as decodeText } from '../text.js';
+import { BIGINT, LITTLE_ENDIAN, checkLength } from './utils.js';
+import { I64, SIGNED, U8, U64, detail, encode as encodeNumber } from './number.js';
 
 /** @typedef {import('./utils.js').Encoder} Encoder */
 /** @typedef {import('./utils.js').Decoder} Decoder */
@@ -41,35 +40,30 @@ const invalid = byteOffset => type(`Invalid bigint tag at byte ${byteOffset}`);
 const unfit = byteOffset => range(`Bigint does not fit at byte ${byteOffset}`);
 
 /**
- * @param {number} byteOffset
- * @returns {never}
- */
-const tooWide = byteOffset => range(`Bigint is too wide at byte ${byteOffset}`);
-
-/**
  * Encode a bigint entry as a kind byte plus a tag byte and payload:
- * BigUint64/BigInt64 when it fits, otherwise an ascii hex payload.
+ * BigUint64/BigInt64 when it fits, otherwise packed raw bytes.
  * @param {Encoder} context
  * @param {bigint} value
  * @returns {void}
  */
 export const encode = (context, value) => {
   const offset = context.index;
-  let tag, size, digits;
+  let tag, size, digits, total;
   if (value >= MIN_I64 && value < CAP_U64) {
     tag = value < 0n ? I64 : U64;
     size = 8;
+    total = 10;
   }
   else {
-    // wider than 64 bit: [tag][chars count][ascii hex], sign carried by the tag
+    // wider than 64 bit: [tag][number byte length][raw bytes]
     const negative = value < 0n;
     digits = (negative ? -value : value).toString(16);
-    size = digits.length;
-    // one length byte caps the hex form at 255 chars
-    if (size >= CAP_U8) tooWide(offset);
+    if (digits.length & 1) digits = `0${digits}`;
+    size = digits.length >> 1;
+    const prefix = size < 2 ** 8 ? 3 : size < 2 ** 16 ? 4 : 6;
+    total = 2 + prefix + size;
     tag = negative ? GR8I : GR8U;
   }
-  const total = SIZES[tag] ? size + 2 : size + 3;
   if (!context.grow(offset + total)) unfit(offset);
   const data = context.data;
   const view = context.view;
@@ -77,22 +71,24 @@ export const encode = (context, value) => {
   view[offset + 1] = tag;
   if (tag === I64) {
     data.setBigInt64(offset + 2, value, LITTLE_ENDIAN);
+    context.index = offset + 10;
   }
   else if (tag === U64) {
     data.setBigUint64(offset + 2, value, LITTLE_ENDIAN);
+    context.index = offset + 10;
   }
   else {
-    view[offset + 2] = size;
-    for (let i = 0; i < size; i++)
-      view[offset + 3 + i] = /** @type {string} */ (digits).charCodeAt(i);
+    context.index = offset + 2;
+    encodeNumber(context, size);
+    /** @type {any} */ (view.subarray(context.index)).setFromHex(digits);
+    context.index += size;
   }
-  context.index = offset + total;
 };
 
 /**
  * Decode a bigint entry with its kind byte at the current context index.
- * Throws TypeError for an unknown tag, RangeError when truncated and
- * SyntaxError for malformed wide hex.
+ * Throws TypeError for an unknown tag and RangeError when malformed or
+ * truncated.
  * @param {Decoder} context
  * @returns {bigint}
  */
@@ -111,10 +107,14 @@ export const decode = (context) => {
       data.getBigUint64(offset + 2, LITTLE_ENDIAN);
   }
   if (size !== 0) invalid(offset + 1);
-  const length = bytes[offset + 2];
-  if (!length || bytes.length < (offset + 3 + length)) truncated(offset);
-  const start = offset + 3;
-  const big = BigInt('0x' + decodeText(view(context, start, length)));
-  context.index = start + length;
+  context.index = offset + 2;
+  const length = detail(context, 'bigint length');
+  checkLength('bigint length', length, offset + 1);
+  if (!length) truncated(offset);
+  const start = context.index;
+  const end = start + length;
+  if (bytes.length < end) truncated(offset);
+  const big = BigInt(`0x${/** @type {any} */ (context.view.subarray(start, end)).toHex()}`);
+  context.index = end;
   return tag === GR8I ? -big : big;
 };

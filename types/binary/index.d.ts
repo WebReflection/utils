@@ -1,7 +1,7 @@
 export type Decoder = import('./utils.js').Decoder;
 export type Custom = {
     /**
-     * whether `to` returns a Promise
+     * ignored: `to()` thenables are detected
      */
     async?: boolean;
     is: (value: unknown) => boolean;

@@ -1,6 +1,6 @@
-import { VIEW, STRING, checkLength, detail, invalid, writeKind } from './utils.js';
-import { encode as encodeNumber } from './number.js';
-import { decode as decodeString, encode as encodeString } from './string.js';
+import { range } from '../error.js';
+import { VIEW, checkLength, invalid } from './utils.js';
+import { encode as encodeNumber, detail } from './number.js';
 
 /** @typedef {import('./utils.js').Encoder} Encoder */
 /** @typedef {import('./utils.js').Decoder} Decoder */
@@ -8,11 +8,16 @@ import { decode as decodeString, encode as encodeString } from './string.js';
 const { ArrayBuffer } = globalThis;
 
 /**
- * Known native `ArrayBufferView` constructors.
- * @type {Map<string, any>}
+ * Stable wire ids for views available in this runtime. Missing constructors
+ * keep their slot so the remaining ids do not shift.
+ * @type {Map<string, number>}
  */
-export const views = new Map;
-for (const name of [
+export const viewIds = new Map;
+
+/** @type {any[]} */
+export const viewTypes = [];
+
+for (const [id, name] of [
   'Int8Array',
   'Uint8Array',
   'Uint8ClampedArray',
@@ -26,27 +31,55 @@ for (const name of [
   'BigInt64Array',
   'BigUint64Array',
   'DataView',
-]) {
+].entries()) {
   const View = /** @type {any} */ (globalThis)[name];
   // Float16Array is not available in every runtime
   /* c8 ignore next */
-  if (typeof View === 'function') views.set(name, View);
+  if (typeof View === 'function') {
+    viewIds.set(name, id);
+    viewTypes[id] = View;
+  }
 }
 
 /**
- * Encode the view entry head as
- * `[VIEW][type][byteOffset][byteLength]`.
- * The backing buffer follows as the next value.
+ * Write `[VIEW][type id][byteOffset][byteLength]` in one grow.
  * @param {Encoder} context
- * @param {ArrayBufferView} value
- * @param {string} tag the view `Symbol.toStringTag`
+ * @param {number} id
+ * @param {number} byteOffset
+ * @param {number} byteLength
  * @returns {void}
  */
-export const encode = (context, value, tag) => {
-  writeKind(context, VIEW);
-  encodeString(context, tag);
-  encodeNumber(context, value.byteOffset);
-  encodeNumber(context, value.byteLength);
+const writeHead = (context, id, byteOffset, byteLength) => {
+  const offset = context.index;
+  if (!context.grow(offset + 2))
+    range(`View does not fit at byte ${offset}`);
+  context.view[offset] = VIEW;
+  context.view[offset + 1] = id;
+  context.index = offset + 2;
+  encodeNumber(context, byteOffset);
+  encodeNumber(context, byteLength);
+};
+
+/**
+ * Encode the view entry head. The backing buffer follows as the next value.
+ * @param {Encoder} context
+ * @param {ArrayBufferView} value
+ * @param {number} id
+ * @returns {void}
+ */
+export const encode = (context, value, id) => {
+  writeHead(context, id, value.byteOffset, value.byteLength);
+};
+
+/**
+ * Encode a zero-offset `Uint8Array` view of `byteLength` bytes, used for
+ * Node/Bun `Buffer` values without allocating an intermediate copy.
+ * @param {Encoder} context
+ * @param {number} byteLength
+ * @returns {void}
+ */
+export const encodeBytes = (context, byteLength) => {
+  writeHead(context, /** @type {number} */ (viewIds.get('Uint8Array')), 0, byteLength);
 };
 
 /**
@@ -67,10 +100,10 @@ export const decode = (context) => {
   const offset = context.index;
   context.index += 1;
 
-  if (context.view[context.index] !== STRING)
-    invalid('view type', offset + 1);
-  const tag = decodeString(context);
-  const View = views.get(tag);
+  const id = context.view[context.index];
+  if (id === void 0) invalid('view type', offset + 1);
+  context.index += 1;
+  const View = viewTypes[id];
   if (!View) invalid('view type', offset + 1);
 
   const byteOffset = detail(context, 'view detail');

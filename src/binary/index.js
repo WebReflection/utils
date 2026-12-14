@@ -1,21 +1,20 @@
 import { range, type } from '../error.js';
-import { ASYNC, ARRAY, OBJECT, CUSTOM, FALSE, NULL, NUMBER, BIGINT, STRING, SYMBOL, TRUE, RECURSIVE, BUFFER, DATE, VIEW, createContext, data, view, writeKind, checkLength, invalid } from './utils.js';
+import { ASCII, ASYNC, ARRAY, OBJECT, CUSTOM, FALSE, NULL, NUMBER, BIGINT, STRING, SYMBOL, TRUE, RECURSIVE, BUFFER, DATE, VIEW, createContext, data, writeKind, checkLength, invalid } from './utils.js';
 
 import { encode as encodeBigInt, decode as decodeBigInt } from './bigint.js';
 import { encode as encodeNumber, decode as decodeNumber } from './number.js';
 import { encode as encodeString, decode as decodeString } from './string.js';
 import { encode as encodeSymbol, decode as decodeSymbol } from './symbol.js';
 import { encode as encodeBuffer, decode as decodeBuffer, isShared } from './buffer.js';
-import { encode as encodeDate, decode as decodeDate } from './date.js';
-import { encode as encodeView, decode as decodeView, create as createView, views } from './view.js';
+import { encode as encodeView, encodeBytes as encodeViewBytes, decode as decodeView, create as createView, viewIds } from './view.js';
 
-import { encodeInto } from '../text.js';
+import { decode as decodeText, encodeInto } from '../text.js';
 
 /** @typedef {import('./utils.js').Decoder} Decoder */
 
 /**
  * @typedef {object} Custom
- * @property {boolean} [async] whether `to` returns a Promise
+ * @property {boolean} [async] ignored: `to()` thenables are detected
  * @property {(value: unknown) => boolean} is
  * @property {(value: unknown) => unknown} to
  * @property {(value: unknown) => unknown} from
@@ -34,10 +33,74 @@ import { encodeInto } from '../text.js';
  */
 
 const { ArrayBuffer, Date } = globalThis;
+const Buffer = /** @type {any} */ (globalThis).Buffer;
+/* c8 ignore next */
+const isBuffer = typeof Buffer === 'function' ? Buffer.isBuffer : null;
 const { isArray } = Array;
 const { isView } = ArrayBuffer;
 const { toStringTag } = Symbol;
 const { ownKeys, defineProperty } = Reflect;
+const { getPrototypeOf, prototype } = Object;
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+const isThenable = value => value != null && typeof /** @type {any} */ (value).then === 'function';
+
+/* c8 ignore start */
+/**
+ * @param {ArrayBufferLike} buffer
+ * @returns {boolean} true when native text codecs reject this buffer
+ */
+const unsupported = (buffer) => {
+  try {
+    const view = new Uint8Array(buffer, 0, 1);
+    encodeInto('a', view);
+    decodeText(view);
+    return false;
+  }
+  catch {
+    return true;
+  }
+};
+
+let copyShared = false;
+try {
+  if (typeof SharedArrayBuffer === 'function')
+    copyShared = unsupported(new SharedArrayBuffer(1));
+}
+catch {}
+
+let copyResizable = false;
+try {
+  copyResizable = unsupported(new ArrayBuffer(1, { maxByteLength: 2 }));
+}
+catch {}
+/* c8 ignore stop */
+
+/**
+ * @param {ArrayBufferLike} buffer
+ * @returns {boolean} whether string bytes need a copy for this buffer
+ */
+const copyOf = buffer => (
+  /** @type {any} */ (buffer)[toStringTag] === 'SharedArrayBuffer' ?
+    copyShared :
+    /** @type {any} */ (buffer).resizable === true ? copyResizable : false
+);
+
+/**
+ * @param {import('./utils.js').Encoder} context
+ * @param {Date} value
+ * @returns {void}
+ */
+const encodeDate = (context, value) => encodeNumber(context, value.getTime(), DATE);
+
+/**
+ * @param {Decoder} context
+ * @returns {Date}
+ */
+const decodeDate = (context) => new Date(decodeNumber(context));
 
 /**
  * A value decoded later, once its async dependencies are read and resolved.
@@ -57,6 +120,8 @@ class Lazy {
     this.intermediate = void 0;
     /** @type {Set<Lazy> | null} */
     this.pending = null;
+    /** @type {Set<object> | null} */
+    this.cleaned = null;
     this.queued = false;
   }
 }
@@ -79,6 +144,8 @@ class Lazy {
 export default function Binary(buffer, byteOffset = 0) {
   /** @type {Map<string, Custom>} */
   const registry = new Map;
+  /** @type {[string, Custom][]} */
+  const registered = [];
   /** @type {Promise<unknown>[]} */
   const lazy = [];
   let lazyIndex = 0;
@@ -86,11 +153,12 @@ export default function Binary(buffer, byteOffset = 0) {
     if (lazy.length) Promise.all(lazy.splice(0)).catch(() => {});
   };
   const context = createContext(buffer, byteOffset);
+  context.copy = copyOf(buffer);
   const decoder = {
     data: context.data,
     view: context.view,
     index: 0,
-    copy: false,
+    copy: context.copy,
   };
   let maxAsync = -1;
   /** @type {Lazy[]} */
@@ -101,102 +169,109 @@ export default function Binary(buffer, byteOffset = 0) {
   const ready = [];
   /** @type {Set<Lazy>} */
   const unresolved = new Set;
-  /** @type {WeakMap<object, Set<Lazy>>} */
-  let deps = new WeakMap;
+  /** @type {Set<number>} */
+  const active = new Set;
 
-  try {
-    encodeInto('', context.view);
-  }
-  /* c8 ignore next 4 */
-  catch {
-    context.copy = true;
-    decoder.copy = true;
-  }
+  /** @returns {Uint8Array} */
+  const encoded = () => context.view.subarray(0, context.index);
+
+  /**
+   * Write a RECURSIVE reference when `value` was already cached.
+   * @param {unknown} value
+   * @param {Map<unknown, number>|null} cache
+   * @returns {boolean} true when a reference was written
+   */
+  const cached = (value, cache) => {
+    if (!cache) return false;
+    const known = cache.get(value);
+    if (known === void 0) {
+      cache.set(value, context.index);
+      return false;
+    }
+    encodeNumber(context, known, RECURSIVE);
+    return true;
+  };
 
   /**
    * @param {unknown} value
-   * @param {Map<unknown, number>} cache
+   * @param {Map<unknown, number>|null} cache
    * @returns {void}
    */
   const write = (value, cache) => {
     switch (typeof value) {
       case 'number': return encodeNumber(context, value);
-      case 'string': {
-        const known = cache.get(value);
-        if (known !== void 0) {
-          writeKind(context, RECURSIVE);
-          return encodeNumber(context, known);
-        }
-        cache.set(value, context.index);
+      case 'string':
+        // references cost at least as much as these inline entries
+        if (value.length > 2 && cached(value, cache)) return;
         return encodeString(context, value);
-      }
       case 'boolean': return writeKind(context, value ? TRUE : FALSE);
       case 'bigint': return encodeBigInt(context, value);
-      case 'symbol': {
-        const known = cache.get(value);
-        if (known !== void 0) {
-          writeKind(context, RECURSIVE);
-          return encodeNumber(context, known);
-        }
-        cache.set(value, context.index);
+      case 'symbol':
+        if (cached(value, cache)) return;
         return encodeSymbol(context, value);
-      }
       case 'object': {
         if (!value) return writeKind(context, NULL);
-        const known = cache.get(value);
-        if (known !== void 0) {
-          writeKind(context, RECURSIVE);
-          return encodeNumber(context, known);
-        }
-        cache.set(value, context.index);
+        if (cached(value, cache)) return;
         if (isArray(value)) {
           const length = value.length;
-          writeKind(context, ARRAY);
-          encodeNumber(context, length);
+          encodeNumber(context, length, ARRAY);
           for (let i = 0; i < length; i++) write(value[i], cache);
           return;
         }
-        if (isView(value)) {
-          const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
-          if (views.has(tag)) {
+        const proto = getPrototypeOf(value);
+        if (proto !== prototype && proto !== null) {
+          if (isView(value)) {
             const buffer = value.buffer;
             if (buffer === context.data.buffer)
               type(`View is the target buffer at byte ${context.index}`);
-            encodeView(context, value, tag);
-            write(buffer, cache);
-            return;
+            if (isBuffer && isBuffer(value)) {
+              // never publish Node/Bun's shared slab: encode only this Buffer
+              encodeViewBytes(context, value.byteLength);
+              encodeBuffer(context, /** @type {Uint8Array} */ (value));
+              return;
+            }
+            const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
+            const id = viewIds.get(tag);
+            if (id !== void 0) {
+              encodeView(context, value, id);
+              write(buffer, cache);
+              return;
+            }
           }
-        }
-        if (value instanceof ArrayBuffer) {
-          const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
-          if (tag === 'ArrayBuffer') {
-            encodeBuffer(context, value);
-            return;
+          if (value instanceof ArrayBuffer) {
+            const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
+            if (tag === 'ArrayBuffer') {
+              if (value === context.data.buffer)
+                type(`Buffer is the target buffer at byte ${context.index}`);
+              encodeBuffer(context, value);
+              return;
+            }
           }
-        }
-        if (value instanceof Date) {
-          // Date has no native Symbol.toStringTag: undefined means Date
-          const tag = /** @type {string|undefined} */ (/** @type {any} */ (value)[toStringTag]);
-          if (tag === void 0 || tag === 'Date') {
-            encodeDate(context, value);
-            return;
+          if (value instanceof Date) {
+            // Date has no native Symbol.toStringTag: undefined means Date
+            const tag = /** @type {string|undefined} */ (/** @type {any} */ (value)[toStringTag]);
+            if (tag === void 0 || tag === 'Date') {
+              encodeDate(context, value);
+              return;
+            }
           }
+          if (isShared(value))
+            type(`SharedArrayBuffer is not supported at byte ${context.index}`);
         }
-        if (isShared(value))
-          type(`SharedArrayBuffer is not supported at byte ${context.index}`);
 
-        for (const [k, v] of registry) {
+        for (let i = 0; i < registered.length; i++) {
+          const [k, v] = registered[i];
           if (v.is(value)) {
+            const result = v.to(value);
             writeKind(context, CUSTOM);
             write(k, cache);
-            if (v.async) {
+            if (isThenable(result)) {
               const index = lazyIndex++;
-              lazy.push(/** @type {Promise<unknown>} */ (v.to(value)));
-              writeKind(context, ASYNC);
-              encodeNumber(context, index);
+              lazy.push(/** @type {Promise<unknown>} */ (result));
+              encodeNumber(context, index, ASYNC);
             }
             else {
-              write(v.to(value), cache);
+              write(result, cache);
             }
             return;
           }
@@ -204,8 +279,7 @@ export default function Binary(buffer, byteOffset = 0) {
 
         const keys = ownKeys(value);
         const length = keys.length;
-        writeKind(context, OBJECT);
-        encodeNumber(context, length);
+        encodeNumber(context, length, OBJECT);
         for (let i = 0; i < length; i++) {
           const key = keys[i];
           write(key, cache);
@@ -230,10 +304,9 @@ export default function Binary(buffer, byteOffset = 0) {
     const kind = decoder.view[offset];
 
     if (kind === RECURSIVE) {
-      decoder.index += 1;
       const target = /** @type {number} */ (decodeNumber(decoder));
       const targetKind = decoder.view[target];
-      if (targetKind !== STRING && targetKind !== SYMBOL)
+      if (targetKind !== ASCII && targetKind !== STRING && targetKind !== SYMBOL)
         invalid('object key', offset + 1);
       const known = cache.get(target);
       if (known !== void 0)
@@ -245,7 +318,7 @@ export default function Binary(buffer, byteOffset = 0) {
       return value;
     }
 
-    if (kind !== STRING && kind !== SYMBOL)
+    if (kind !== ASCII && kind !== STRING && kind !== SYMBOL)
       invalid('object key', offset);
 
     return /** @type {PropertyKey} */ (read(cache));
@@ -318,42 +391,34 @@ export default function Binary(buffer, byteOffset = 0) {
   };
 
   /**
-   * Record lazy dependencies on a plain container.
-   * @param {object} container
-   * @param {unknown} value
-   * @returns {void}
-   */
-  const addDeps = (container, value) => {
-    if (maxAsync < 0) return;
-    let set;
-    if (value instanceof Lazy) {
-      set = deps.get(container);
-      if (!set) deps.set(container, set = new Set);
-      set.add(value);
-    }
-    else if (value && typeof value === 'object') {
-      const inherited = deps.get(value);
-      if (inherited) {
-        set = deps.get(container);
-        if (!set) deps.set(container, set = new Set);
-        for (const lazy of inherited) set.add(lazy);
-      }
-    }
-  };
-
-  /**
-   * Track a cached lazy or the lazy dependencies of a cached container.
+   * Track a cached lazy or every lazy reachable from a cached plain container,
+   * walking each container at most once per custom scope.
    * @param {unknown} value
    * @returns {unknown}
    */
   const trackValue = (value) => {
-    if (maxAsync < 0) return value;
+    // without an enclosing custom scope tracking cannot add dependencies
+    if (maxAsync < 0 || !scopes.length) return value;
     if (value instanceof Lazy) {
       if (!value.done) track(value);
+      return value;
     }
-    else if (value && typeof value === 'object') {
-      const inherited = deps.get(value);
-      if (inherited) for (const lazy of inherited) if (!lazy.done) track(lazy);
+    if (!value || typeof value !== 'object') return value;
+    const array = isArray(value);
+    if (!array) {
+      const proto = getPrototypeOf(value);
+      if (proto !== prototype && proto !== null) return value;
+    }
+    const scope = scopes[scopes.length - 1];
+    const cleaned = scope.cleaned ?? (scope.cleaned = new Set);
+    if (cleaned.has(value)) return value;
+    cleaned.add(value);
+    if (array) {
+      for (let i = 0; i < value.length; i++) trackValue(value[i]);
+    }
+    else {
+      for (const key of ownKeys(value))
+        trackValue(/** @type {any} */ (value)[key]);
     }
     return value;
   };
@@ -377,7 +442,6 @@ export default function Binary(buffer, byteOffset = 0) {
       case BIGINT: return decodeBigInt(decoder);
       case ASYNC: {
         const offset = decoder.index;
-        decoder.index += 1;
         const index = decodeNumber(decoder);
         checkLength('async index', index, offset + 1);
         if (index >= decoder.view.length)
@@ -387,6 +451,7 @@ export default function Binary(buffer, byteOffset = 0) {
         if (!lazy) asyncRefs[index] = lazy = new Lazy;
         return track(lazy);
       }
+      case ASCII:
       case STRING: {
         const offset = decoder.index;
         const value = decodeString(decoder);
@@ -407,7 +472,6 @@ export default function Binary(buffer, byteOffset = 0) {
       }
       case ARRAY: {
         const offset = decoder.index;
-        decoder.index += 1;
         const length = /** @type {number} */ (decodeNumber(decoder));
         checkLength('array length', length, offset + 1);
         /** @type {unknown[]} */
@@ -419,7 +483,6 @@ export default function Binary(buffer, byteOffset = 0) {
           array[i] = value;
           if (maxAsync >= 0 && value instanceof Lazy)
             (value.setters ??= []).push(v => array[i] = v);
-          addDeps(array, value);
         }
         return array;
       }
@@ -432,13 +495,20 @@ export default function Binary(buffer, byteOffset = 0) {
       case VIEW: {
         const offset = decoder.index;
         const info = decodeView(decoder);
-        const value = createView(info, read(cache));
+        active.add(offset);
+        let buffer;
+        try {
+          buffer = read(cache);
+        }
+        finally {
+          active.delete(offset);
+        }
+        const value = createView(info, buffer);
         cache.set(offset, value);
         return value;
       }
       case OBJECT: {
         const offset = decoder.index;
-        decoder.index += 1;
         const length = /** @type {number} */ (decodeNumber(decoder));
         checkLength('object size', length, offset + 1);
         /** @type {Record<PropertyKey, unknown>} */
@@ -468,7 +538,6 @@ export default function Binary(buffer, byteOffset = 0) {
             if (maxAsync >= 0 && value instanceof Lazy)
               (value.setters ??= []).push(v => object[key] = v);
           }
-          addDeps(object, value);
         }
         return object;
       }
@@ -480,11 +549,19 @@ export default function Binary(buffer, byteOffset = 0) {
         const lazy = new Lazy;
         lazy.entry = entry;
         scopes.push(lazy);
-        const intermediate = read(cache);
+        active.add(offset);
+        let intermediate;
+        try {
+          intermediate = read(cache);
+        }
+        finally {
+          active.delete(offset);
+          scopes.pop();
+          lazy.cleaned = null;
+        }
         if (maxAsync >= 0 && intermediate instanceof Lazy)
           (intermediate.setters ??= []).push(v => lazy.intermediate = v);
         lazy.intermediate = intermediate;
-        scopes.pop();
         if (!lazy.pending) {
           const value = entry.from(intermediate);
           cache.set(offset, value);
@@ -496,9 +573,9 @@ export default function Binary(buffer, byteOffset = 0) {
       }
       case RECURSIVE: {
         const offset = decoder.index;
-        decoder.index += 1;
         const target = /** @type {number} */ (decodeNumber(decoder));
         switch (decoder.view[target]) {
+          case ASCII:
           case STRING:
           case ARRAY:
           case OBJECT:
@@ -509,10 +586,18 @@ export default function Binary(buffer, byteOffset = 0) {
           case DATE: {
             let value = cache.get(target);
             if (value !== void 0) return trackValue(value);
+            if (active.has(target))
+              range(`Cyclic recursive offset at byte ${offset + 1}`);
+            active.add(target);
             const resume = decoder.index;
             decoder.index = target;
-            value = read(cache);
-            decoder.index = resume;
+            try {
+              value = read(cache);
+            }
+            finally {
+              decoder.index = resume;
+              active.delete(target);
+            }
             return value;
           }
           default: invalid('recursive offset', offset + 1);
@@ -535,30 +620,32 @@ export default function Binary(buffer, byteOffset = 0) {
       if (lazy.length) type('Encode already in progress');
       if (value === void 0) type('Unsupported value at byte 0');
       lazyIndex = 0;
+      context.sync();
       context.index = 0;
-      const cache = new Map;
       try {
+        // top-level primitives never need the reference cache
+        const cache = value !== null && typeof value === 'object' ? new Map : null;
         write(value, cache);
+        if (!lazy.length) return encoded();
+        return (async () => {
+          try {
+            while (lazy.length) {
+              const values = await Promise.all(lazy);
+              lazy.splice(0);
+              for (let i = 0; i < values.length; i++)
+                write(values[i], cache);
+            }
+            return encoded();
+          }
+          finally {
+            discardLazy();
+          }
+        })();
       }
       catch (error) {
         discardLazy();
         throw error;
       }
-      if (!lazy.length) return view(context, 0, context.index);
-      return (async () => {
-        try {
-          while (lazy.length) {
-            const values = await Promise.all(lazy);
-            lazy.splice(0);
-            for (let i = 0; i < values.length; i++)
-              write(values[i], cache);
-          }
-          return view(context, 0, context.index);
-        }
-        finally {
-          discardLazy();
-        }
-      })();
     },
 
     /**
@@ -569,15 +656,28 @@ export default function Binary(buffer, byteOffset = 0) {
     decode(value) {
       decoder.index = 0;
       decoder.view = value;
+      decoder.copy = copyOf(value.buffer);
       decoder.data = value.buffer === buffer && value.byteOffset === byteOffset ?
         context.data :
         data(value);
+      switch (value[0]) {
+        case FALSE: return false;
+        case TRUE: return true;
+        case NULL: return null;
+        case NUMBER: return decodeNumber(decoder);
+        case BIGINT: return decodeBigInt(decoder);
+        case ASCII:
+        case STRING: return decodeString(decoder);
+        case SYMBOL: return decodeSymbol(decoder);
+        case DATE: return decodeDate(decoder);
+        case BUFFER: return decodeBuffer(decoder);
+      }
       maxAsync = -1;
       asyncRefs.length = 0;
       scopes.length = 0;
       ready.length = 0;
       unresolved.clear();
-      deps = new WeakMap;
+      active.clear();
       const cache = new Map;
       const root = read(cache);
       if (maxAsync >= 0) {
@@ -590,6 +690,7 @@ export default function Binary(buffer, byteOffset = 0) {
             (intermediate.setters ??= []).push(v => lazy.intermediate = v);
           lazy.intermediate = intermediate;
           scopes.pop();
+          lazy.cleaned = null;
           if (lazy.pending) unresolved.add(lazy);
           else enqueue(lazy);
         }
@@ -602,14 +703,16 @@ export default function Binary(buffer, byteOffset = 0) {
 
     /**
      * Register custom value types. Each entry is `[name, { is, to, from }]`.
-     * `name` is a string registry key. `is(value)` recognizes the type,
-     * `to(value)` produces a supported intermediate value, and
+     * `name` is a non-empty string registry key. `is(value)` recognizes the
+     * type, `to(value)` produces a supported intermediate value, and
      * `from(intermediate)` reconstructs it.
      * @param {Extras} entries
      * @returns {Binary}
      */
     register(entries) {
       for (const [key, value] of entries) {
+        if (typeof key !== 'string' || !key)
+          type('Invalid custom type name');
         if (registry.has(key))
           type(`Duplicated custom type "${key}"`);
         if (
@@ -620,6 +723,7 @@ export default function Binary(buffer, byteOffset = 0) {
         )
           type(`Invalid custom type "${key}"`);
         registry.set(key, value);
+        registered.push([key, value]);
       }
       return this;
     },

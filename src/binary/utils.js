@@ -1,5 +1,4 @@
 import { range } from '../error.js';
-import { decode as decodeNumber } from './number.js';
 
 /** @internal */
 export const FALSE      = 0;
@@ -19,6 +18,13 @@ export const BIGINT     = 1 << 3;
 /** @internal */
 export const STRING     = 1 << 4;
 
+/**
+ * Short ASCII string: `[ASCII][u8 length][ascii bytes]`.
+ * The low bit mirrors the `U8` number tag, but the payload is not a number.
+ * @internal
+ */
+export const ASCII      = STRING | (1 << 3);
+
 /** @internal */
 export const SYMBOL     = 1 << 5;
 
@@ -32,7 +38,7 @@ export const ARRAY      = 1 << 7;
 export const CUSTOM = OBJECT | ARRAY;
 
 /** @internal */
-export const ASYNC = OBJECT | ARRAY | NUMBER;
+export const ASYNC = CUSTOM | NUMBER;
 
 /** @internal */
 export const BUFFER = OBJECT | NUMBER;
@@ -51,7 +57,7 @@ export const LITTLE_ENDIAN = true;
 
 const CAP_GROW = 2 ** 16;
 
-const { ceil, min } = Math;
+const { ceil, max, min } = Math;
 const { isInteger } = Number;
 const { DataView, Uint8Array } = globalThis;
 
@@ -70,6 +76,7 @@ const { DataView, Uint8Array } = globalThis;
  * @property {number} index
  * @property {boolean} copy strings must be copied before encoding
  * @property {(end: number) => boolean} grow
+ * @property {() => void} sync
  */
 
 /**
@@ -82,7 +89,7 @@ const { DataView, Uint8Array } = globalThis;
  * @returns {Encoder}
  */
 export const createContext = (buffer, byteOffset) => {
-  const view = () => new Uint8Array(buffer, byteOffset);
+  const view = new Uint8Array(buffer, byteOffset);
 
   const growable = /** @type {SharedArrayBuffer} */ (buffer).growable;
   const resizable = growable ?? /** @type {ArrayBuffer} */ (buffer).resizable;
@@ -97,12 +104,13 @@ export const createContext = (buffer, byteOffset) => {
       null;
 
   const data = new DataView(buffer, byteOffset);
+  let limit = data.byteLength;
 
   const context = {
     data,
     index: 0,
     copy: false,
-    view: view(),
+    view,
     /**
      * Ensure `end` bytes are available from the DataView start.
      * Returns false when the buffer is fixed or its maximum byte length is
@@ -111,16 +119,23 @@ export const createContext = (buffer, byteOffset) => {
      * @returns {boolean}
      */
     grow(end) {
-      if (end <= data.byteLength) return true;
+      if (end <= limit) return true;
       const required = byteOffset + end;
       if (!resize || required > maxByteLength) return false;
-      resize.call(buffer, min(
-        maxByteLength,
+      const resized = min(maxByteLength, max(
+        byteOffset + limit * 2,
         ceil(required / CAP_GROW) * CAP_GROW
       ));
-      // a Uint8Array view does not track buffer growth, unlike a DataView
-      context.view = view();
+      limit = resized - byteOffset;
+      resize.call(buffer, resized);
       return true;
+    },
+    /**
+     * Pick up an external resize before a new encode.
+     * @returns {void}
+     */
+    sync() {
+      limit = data.byteLength;
     },
   };
 
@@ -165,32 +180,6 @@ export const invalid = (what, offset) => range(`Invalid ${what} at byte ${offset
 export const checkLength = (what, length, offset) => {
   if (!isLength(length)) invalid(what, offset);
 };
-
-/**
- * Decode a NUMBER-kinded number entry at the current context index.
- * @internal
- * @param {Decoder} context
- * @param {string} what invalid-kind label
- * @returns {number}
- */
-export const detail = (context, what) => {
-  const at = context.index;
-  if (context.view[at] !== NUMBER) invalid(what, at);
-  return decodeNumber(context);
-};
-
-/**
- * Return a `Uint8Array` view of the encoded bytes.
- * @param {{ data: DataView }} context
- * @param {number} offset relative to the context view
- * @param {number} length
- * @returns {Uint8Array}
- */
-export const view = ({ data: { buffer, byteOffset } }, offset, length) => new Uint8Array(
-  buffer,
-  byteOffset + offset,
-  length
-);
 
 /**
  * Write a single kind byte at the current context index.

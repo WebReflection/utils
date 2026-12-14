@@ -1,15 +1,19 @@
-# Binary codec benchmark — growable target
+# Binary codec benchmark — preallocated target
 
 Compares `@webreflection/utils/binary` with other projects that encode
 JSON-shaped data, references and cycles into bytes. The target use case is a
-growable shared buffer, not one-off binary conversion.
+caller-owned shared buffer, not one-off binary conversion.
 
-`Map`, `Set` and typed arrays are out of scope for the current comparison
-cases. `toJSON` is intentionally not used because it has no standard inverse
-and cannot roundtrip. `utils/binary` supports `Date` through a built-in custom
-type, but `Date` is not part of the shared-target cases yet.
-Unique symbol identity is also impossible to preserve across payloads; only
-well-known/global identities and symbol descriptions are checked.
+The shared-target cases include JSON-shaped values, repeated object keys and
+typed-array views over distinct buffers. `Date`, `ArrayBuffer` and typed-array
+views are native in `utils/binary`; `Map`, `Set` and `Blob` are provided by
+`binary/extras`. The sync comparison below does not include those extras, while
+[`async.js`](./async.js) benchmarks the async Blob path against
+`flatted-view/extras`.
+
+`toJSON` is intentionally not used because it has no standard inverse and
+cannot roundtrip. Unique symbol identity is also impossible to preserve across
+payloads; only well-known/global identities and symbol descriptions are checked.
 
 ## Install
 
@@ -46,14 +50,33 @@ The output is Markdown: case winners, a codec scoreboard, a total-time matrix,
 a `utils/binary` SAB-vs-AB comparison, a cold-growth table and a capability
 matrix.
 
-## Growable target modes
+### Async Blob comparison
 
-Every case starts with a fresh **1 KiB** growable target, capped at **16 MiB**.
-A first probe grows it for `utils/binary`, then it is grown to the largest
-encoded payload among the participating codecs before timed measurements. The
-shared target is then the same buffer for every participant in that case.
+```sh
+npm run bench:async
+npm run bench:async -- --quick
+```
 
-- **`growable`** — writes into the target and can grow it automatically:
+Compares `@webreflection/utils/binary` with `flatted-view/extras` on payloads
+containing one or more `Blob`s. Encode includes `Blob.arrayBuffer()`; decode is
+synchronous. Each codec starts from a target large enough for that case, so the
+table measures codec overhead rather than buffer growth.
+
+`flatted-view/extras` reserves a zero-filled `Uint8Array` for each Blob and
+overwrites it once `arrayBuffer()` resolves. `utils/binary` instead appends the
+resolved Blob intermediate after the root graph, so the Blob bytes are copied
+only once.
+
+## Preallocated target modes
+
+Timed measurements use one preallocated `SharedArrayBuffer` per case, sized to
+**4×** the largest encoded payload among the participating codecs, with a
+**1 KiB** minimum and the **16 MiB** cap. The headroom covers worst-case direct
+write reservations (for example, UTF-8 encoding reserves 3× the UTF-16 string
+length), so no codec pays for buffer growth or a forced copy fallback during
+the timed comparison.
+
+- **`growable`** — can write into a target and grow it directly:
   `utils/binary`, `flatted-view (Shared)`.
 - **`preallocated`** — writes directly into the target but expects enough
   capacity: `cborg` (`encodeInto`).
@@ -62,19 +85,17 @@ shared target is then the same buffer for every participant in that case.
   `JSON`. `cbor-x`'s `useBuffer` accepts a SAB view, but its UTF-8 path
   requires a Buffer-backed target, so strings force the copy fallback.
 
-Only `growable` codecs can follow a target that starts small and grows with the
-payload. This is why the benchmark reports the **cold first-message path**
-separately: it is the only comparison point that actually exercises automatic
-growth.
+Automatic growth is measured separately by the **cold first-message path**,
+which starts from a fresh 1 KiB growable target.
 
-`utils/binary` is measured in both growable-buffer variants:
+`utils/binary` is measured against both steady-state target types:
 
-- growable `SharedArrayBuffer`
-- resizable `ArrayBuffer`
+- preallocated `SharedArrayBuffer`
+- preallocated `ArrayBuffer`
 
-The steady-state table shows SAB/AB overhead after the target has grown. The
-cold table shows the cost of creating a fresh 1 KiB target, growing it, and
-encoding the first payload.
+The steady-state table shows SAB/AB overhead at the case capacity. The cold
+table shows the cost of creating a fresh 1 KiB target, growing it, and encoding
+the first payload.
 
 ## Fairness notes
 
@@ -87,6 +108,8 @@ encoding the first payload.
 - `JSON` and `v8` are reference baselines, not necessarily interoperable wire
   formats.
 - Sizes are the bytes actually written into the target.
+- Timed comparisons use the same preallocated SAB allocation for direct writes
+  and copies, so growth is not part of the steady-state numbers.
 - Unique symbols are encoded by description. Repeated references inside one
   payload are only preserved where the participant supports recursive values.
 
@@ -99,4 +122,5 @@ per-case results.
 
 - `cases.js` — deterministic payload sizes and validators
 - `codecs.js` — target adapters for each participant
-- `benchmark.js` — runner, timing and Markdown tables
+- `benchmark.js` — sync runner, timing and Markdown tables
+- `async.js` — Blob extras comparison against `flatted-view/extras`
