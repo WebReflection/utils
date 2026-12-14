@@ -1,4 +1,5 @@
 import { range } from '../error.js';
+import { decode as decodeNumber } from './number.js';
 
 /** @internal */
 export const FALSE      = 0;
@@ -28,7 +29,19 @@ export const OBJECT     = 1 << 6;
 export const ARRAY      = 1 << 7;
 
 /** @internal */
-export const CUSTOM     = OBJECT | ARRAY;
+export const CUSTOM = OBJECT | ARRAY;
+
+/** @internal */
+export const ASYNC = OBJECT | ARRAY | NUMBER;
+
+/** @internal */
+export const BUFFER = OBJECT | NUMBER;
+
+/** @internal */
+export const DATE = STRING | NUMBER;
+
+/** @internal */
+export const VIEW = ARRAY | NUMBER;
 
 /** @internal */
 export const RECURSIVE  = 255;
@@ -47,6 +60,7 @@ const { DataView, Uint8Array } = globalThis;
  * @property {DataView} data
  * @property {Uint8Array} view
  * @property {number} index
+ * @property {boolean} copy strings must be copied before decoding
  */
 
 /**
@@ -54,6 +68,7 @@ const { DataView, Uint8Array } = globalThis;
  * @property {DataView} data
  * @property {Uint8Array} view
  * @property {number} index
+ * @property {boolean} copy strings must be copied before encoding
  * @property {(end: number) => boolean} grow
  */
 
@@ -86,6 +101,7 @@ export const createContext = (buffer, byteOffset) => {
   const context = {
     data,
     index: 0,
+    copy: false,
     view: view(),
     /**
      * Ensure `end` bytes are available from the DataView start.
@@ -128,6 +144,40 @@ export const data = ({ buffer, byteOffset, byteLength }) => new DataView(
  * @returns {boolean}
  */
 export const isLength = (value) => isInteger(value) && -1 < /** @type {number} */ (value);
+
+/**
+ * Throw a `RangeError` for an invalid `what` at `offset`.
+ * @internal
+ * @param {string} what
+ * @param {number} offset
+ * @returns {never}
+ */
+export const invalid = (what, offset) => range(`Invalid ${what} at byte ${offset}`);
+
+/**
+ * Validate a non-negative integer length/size.
+ * @internal
+ * @param {string} what
+ * @param {number} length
+ * @param {number} offset
+ * @returns {void}
+ */
+export const checkLength = (what, length, offset) => {
+  if (!isLength(length)) invalid(what, offset);
+};
+
+/**
+ * Decode a NUMBER-kinded number entry at the current context index.
+ * @internal
+ * @param {Decoder} context
+ * @param {string} what invalid-kind label
+ * @returns {number}
+ */
+export const detail = (context, what) => {
+  const at = context.index;
+  if (context.view[at] !== NUMBER) invalid(what, at);
+  return decodeNumber(context);
+};
 
 /**
  * Return a `Uint8Array` view of the encoded bytes.

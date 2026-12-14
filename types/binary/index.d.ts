@@ -1,12 +1,16 @@
 export type Decoder = import('./utils.js').Decoder;
 export type Custom = {
+    /**
+     * whether `to` returns a Promise
+     */
+    async?: boolean;
     is: (value: unknown) => boolean;
     to: (value: unknown) => unknown;
     from: (value: unknown) => unknown;
 };
 export type Extras = Iterable<[string, Custom]>;
 export type Binary = {
-    encode: (value: unknown) => Uint8Array;
+    encode: (value: unknown) => Uint8Array | Promise<Uint8Array>;
     decode: (value: Uint8Array) => unknown;
     register: (entries: Extras) => Binary;
 };

@@ -12,7 +12,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[ascii](./src#ascii)** - basic string-to-buffer conversion without validation
   * **[async-accessor](./src#async-accessor)** - wrap a `{ get, set }` descriptor as one async function: zero args read, one arg write
   * **[base64](./src#base64)** - encode and decode binary data as base64 strings, with optional compression - `base64/decode`, `base64/encode`, `base64/stream`, and `base64/transformer` provide respective utilities
-  * **[binary](./src#binary)** - caller-owned growable `SharedArrayBuffer` / resizable `ArrayBuffer` binary codec for JSON-shaped graphs, bigint, symbols, arrays, objects, shared references and cycles
+  * **[binary](./src#binary)** - caller-owned growable `SharedArrayBuffer` / resizable `ArrayBuffer` binary codec for JSON-shaped graphs, bigint, `Date`, `ArrayBuffer` and typed-array views, symbols, arrays, objects, shared references and cycles
   * **[bound-once](./src#bound-once)** - retrieve unique bound methods per realm
   * **[bound-key](./src#bound-key)** - cache bound functions per context key, for DOM and other reuse
   * **[bound](./src#bound)** - retrieve one-off bound methods

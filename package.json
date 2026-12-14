@@ -14,6 +14,7 @@
     "./base64/stream": "./types/base64/stream.d.ts",
     "./base64/transformer": "./types/base64/transformer.d.ts",
     "./binary": "./types/binary/index.d.ts",
+    "./binary/extras": "./types/binary/extras.d.ts",
     "./bitwise": "./types/bitwise.d.ts",
     "./bound/once": "./types/bound/once.d.ts",
     "./bound/key": "./types/bound/key.d.ts",
@@ -128,6 +129,10 @@
     "./binary": {
       "types": "./types/binary/index.d.ts",
       "import": "./src/binary/index.js"
+    },
+    "./binary/extras": {
+      "types": "./types/binary/extras.d.ts",
+      "import": "./src/binary/extras.js"
     },
     "./bitwise": {
       "types": "./types/bitwise.d.ts",

@@ -47,6 +47,9 @@ a live shared buffer:
 - **Fixed targets fail loudly** — a fixed buffer that cannot fit the value
   throws a `RangeError`.
 - **Zero-copy output** — `encode()` returns a live `Uint8Array` subarray.
+- **Browser-aware text** — native UTF-8 codecs are used directly where the
+  platform accepts shared/resizable views; browsers copy only the string
+  payload through a temporary `ArrayBuffer`.
 - **DataView reuse** — decoding the exact view returned by `encode()` reuses
   the codec's existing `DataView`.
 - **Recursive values** — repeated strings, symbols, arrays, objects and cycles
@@ -137,13 +140,18 @@ const reader = binary(buffer).register(extras);
 ```
 
 Passing the same extras definitions to each reference gives them a shared
-custom-type contract while each codec keeps its own small registry. `Date` is
-registered by default.
+custom-type contract while each codec keeps its own small registry. Natively
+supported values such as `Date`, `ArrayBuffer`, typed arrays and `DataView`
+need no registration.
 
 ### `encode(value)`
 
 Writes one value at the codec base and returns a `Uint8Array` subarray of the
 bytes that were written.
+
+When any registered custom has `async: true`, `encode()` returns a Promise that
+resolves to the same live subarray after the async values have been appended.
+`await` works for both sync and async results.
 
 The returned array is a **live view**, not a copy. If it must survive the next
 `encode()`, clone it first:
@@ -157,6 +165,10 @@ const stable = codec.encode(value).slice();
 Decodes the first entry in a `Uint8Array` or subarray. Passing the view
 returned by `encode()` reuses the codec's `DataView`. A fresh copy gets its own
 bounded `DataView`.
+
+Async values are resolved synchronously during `decode()`: the appended values
+are read after the root graph and the lazy references are patched in place. No
+Promise is returned.
 
 `decode()` has no default argument: pass the encoded view, or a fresh
 `Uint8Array` containing the encoded entry.
@@ -193,8 +205,8 @@ import type { Custom, Extras } from '@webreflection/utils/binary';
 `register()` returns the codec, so calls can be chained. Duplicate names and
 malformed custom entries (missing `is` / `to` / `from`) throw a `TypeError`.
 
-A `Date` custom type is registered by default; it roundtrips as a `Date`
-instance, not as an ISO string.
+`Date` is a native type: it roundtrips as a `Date` instance, not as an ISO
+string, and does not need an extra.
 
 ## Supported values
 
@@ -207,14 +219,24 @@ instance, not as an ISO string.
 | `boolean`, `null` | one kind byte |
 | `Array` | holes and `undefined` become `null` |
 | plain `Object` | own string and symbol keys; `__proto__` is created as data |
-| `Date` | built-in custom type |
+| `Date` | native, encoded as epoch milliseconds |
+| `ArrayBuffer` | native, fixed or resizable |
+| `ArrayBufferView` | typed arrays and `DataView`; backing buffer is preserved |
 | registered custom types | `is` / `to` / `from` registry |
 | shared references | repeated values use `RECURSIVE` offsets |
 | cycles | object and array cycles are preserved |
 
-Currently out of scope by default: `Map`, `Set`, `RegExp`, typed arrays,
-`ArrayBuffer` and `Blob`. Those can be added as custom types by consumers or
-by a future extras wrapper.
+`Date`, `ArrayBuffer`, typed arrays and `DataView` are supported directly.
+`Map` and `Set` are available through `binary/extras`:
+
+```js
+import binary from '@webreflection/utils/binary';
+import extras from '@webreflection/utils/binary/extras';
+
+const codec = binary(buffer).register(extras);
+```
+
+`Blob` remains out of scope by default and can be registered as a custom type.
 
 ### Why not `toJSON`?
 
@@ -223,10 +245,9 @@ no standard `fromJSON()` that reconstructs the original type. Encoding through
 `toJSON()` would silently turn class instances into plain objects or strings,
 so the value could not roundtrip.
 
-`Date`, the notable native exception, is handled by the default custom type
-(`toISOString()` / `new Date(...)`) and does roundtrip as a `Date` instance.
-Types that provide `toJSON()` but no inverse should be registered as custom
-types with an explicit `from` implementation.
+`Date`, the notable native exception, has its own native entry and roundtrips
+as a `Date` instance. Types that provide `toJSON()` but no inverse should be
+registered as custom types with an explicit `from` implementation.
 
 ## Custom types
 
@@ -241,9 +262,32 @@ numbers, arrays, objects, shared references, other custom types, and so on.
 Repeated custom references use the regular `RECURSIVE` cache and preserve
 identity within the payload.
 
+A custom entry can set `async: true`. Its `to(value)` must then return a
+Promise: the resolved intermediate is appended after the root graph and
+`encode()` resolves once every appended value is written. On the wire the
+intermediate is an `ASYNC` index; `decode()` reads the appended values after
+the root and patches the reference in place, so `from()` receives the resolved
+intermediate. Async values can appear anywhere, including inside synchronous
+custom intermediates such as `Map` or `Set`.
+
 Because the name is a string on the wire, local symbols and object identities
 do not travel as type names. Use stable application names such as `"Point"` or
 `"URL"`.
+
+### Built-in extras
+
+`binary/extras` registers `Map`, `Set` and `Blob`. `Blob` is an async custom
+type: `encode()` resolves after its bytes and type are appended, while
+`decode()` rebuilds it synchronously. All three preserve repeated references
+through the regular `RECURSIVE` cache.
+
+### Overriding native entries
+
+Views, `ArrayBuffer` and `Date` are dispatched natively by their
+`Symbol.toStringTag`. A typed array, `ArrayBuffer` or `Date` subclass that
+overrides its tag skips the native entry and falls through to the custom
+registry, where it can get a dedicated `is` / `to` / `from` converter. Native
+`Date` has no tag by default, so an `undefined` tag means `Date`.
 
 ## Wire format
 
@@ -257,10 +301,14 @@ Every entry begins with a kind byte:
 | `NUMBER` | 4 | tag + payload |
 | `BIGINT` | 8 | tag + payload |
 | `STRING` | 16 | number-encoded UTF-8 byte length + bytes |
+| `DATE` | 20 | number encoding of epoch milliseconds |
 | `SYMBOL` | 32 | string encoding of a portable representation |
 | `OBJECT` | 64 | number-encoded size + key/value pairs |
+| `BUFFER` | 68 | number-encoded byte length + max byte length + raw bytes |
 | `ARRAY` | 128 | number-encoded length + items |
+| `VIEW` | 132 | view type + byte offset + byte length + buffer entry |
 | `CUSTOM` | 192 | string name + intermediate value |
+| `ASYNC` | 196 | number-encoded async slot index |
 | `RECURSIVE` | 255 | number-encoded byte offset |
 
 Numbers use a tag byte whose width bits select `U8`, `I8`, `U16`, `I16`,
@@ -282,6 +330,38 @@ Arrays are encoded as `[ARRAY][length][item...]`; objects as
 `[OBJECT][size][key value...]`; repeated values as
 `[RECURSIVE][offset]`. Offsets are relative to the codec base.
 
+Typed arrays and `DataView` are encoded as:
+
+```text
+[VIEW][type][byteOffset][byteLength][buffer...]
+```
+
+`type` is the view's portable name (`Uint8Array`, `DataView`, ...). The backing
+buffer follows as a normal value, so it can be shared through `RECURSIVE` with
+other views and standalone buffers.
+
+Buffers are encoded as:
+
+```text
+[BUFFER][byteLength][maxByteLength][bytes...]
+```
+
+`maxByteLength` is `0` for a fixed buffer, otherwise the buffer's
+`maxByteLength`. A non-zero `maxByteLength` recreates a resizable buffer; a
+`maxByteLength` of `0` does not. `bytes` is the entire buffer. This keeps the
+view's `byteOffset`, its length, the buffer size and bytes outside the view.
+`SharedArrayBuffer` values and views are rejected.
+
+`Date` entries are encoded as `[DATE][number milliseconds]` and roundtrip as
+`Date` instances.
+
+Async custom intermediates are encoded as
+`[CUSTOM][string name][ASYNC][index]`. After the root graph, the resolved
+intermediates are appended in index order. Decode reads them sequentially after
+the root and patches every reference; the count is derived from the highest
+`ASYNC` index and extends dynamically if an appended value references a new
+slot.
+
 ## Semantics and limits
 
 - **Numbers**: `NaN` and `±Infinity` are rejected. Signed zero is preserved.
@@ -292,11 +372,34 @@ Arrays are encoded as `[ARRAY][length][item...]`; objects as
   references inside the same payload; across payloads they decode as new
   symbols with the same description. `#name` uses the global symbol registry.
 - **Strings**: long strings are encoded once with `TextEncoder#encodeInto`
-  after optimistically reserving `length * 3` bytes. The maximum single encoded
-  string is `(2 ** 32) / 3 - 10` UTF-16 code units.
-- **Concurrency**: encoding and decoding are synchronous. The codec does not
-  synchronize concurrent producers/consumers of a `SharedArrayBuffer`; use
-  `Atomics` or your own protocol around the published bytes.
+  after optimistically reserving `length * 3` bytes. On the Web,
+  `TextEncoder#encodeInto` and `TextDecoder#decode` reject
+  `SharedArrayBuffer` and resizable `ArrayBuffer` views, so the codec checks
+  that once when it is created and falls back to encoding the string into a
+  temporary `ArrayBuffer` (and copying decoded string bytes out) only there.
+  Numbers, bigints, structure bytes and symbols remain copy-free. The maximum
+  single encoded string is `(2 ** 32) / 3 - 10` UTF-16 code units.
+- **Date**: encoded as epoch milliseconds. Invalid dates (`NaN` time) are
+  rejected on encode; repeated `Date` references preserve identity.
+- **Buffers**: `ArrayBuffer` values preserve their bytes, current
+  `byteLength`, whether they are resizable, and `maxByteLength`.
+  `SharedArrayBuffer` values are rejected for now.
+- **Views**: typed arrays and `DataView` preserve their type, `byteOffset`,
+  `byteLength` and backing buffer. The buffer follows the view as a normal
+  value, so multiple views and a standalone buffer sharing the same
+  `ArrayBuffer` decode to the same buffer instance. A decoded view uses an
+  explicit length: JavaScript cannot distinguish a length-tracking view from
+  an explicit-length one, so decoded views do not follow later buffer resizes.
+- **Async**: a custom entry with `async: true` appends its resolved
+  intermediate after the root graph. `encode()` returns a Promise only when
+  such entries are present; `decode()` remains synchronous. Async values may
+  appear inside synchronous custom intermediates, and repeated async
+  references preserve identity.
+- **Concurrency**: `encode()` is synchronous unless async entries are present;
+  `decode()` is always synchronous. Only one encode may be in progress per
+  codec. The codec does not synchronize concurrent producers/consumers of a
+  `SharedArrayBuffer`; use `Atomics` or your own protocol around the published
+  bytes.
 - **Interoperability**: this is not CBOR or MessagePack. Use one of those when
   a cross-language wire format matters.
 
@@ -324,3 +427,6 @@ front.
 
 `src/binary` is covered by [`test/binary.js`](../../test/binary.js) and the
 shared-target comparison suite in [`test/benchmark`](../../test/benchmark).
+[`test/binary.html`](../../test/binary.html) is the browser harness for the
+shared/resizable string fallback; serve it from a cross-origin-isolated origin
+to exercise a growable `SharedArrayBuffer`.

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>binary</title>
+  <script type="module">
+    import binary from '../src/binary/index.js';
+    import extras from '../src/binary/extras.js';
+
+    const lines = [];
+    const log = (...values) => {
+      lines.push(values.join(' '));
+      result.textContent = lines.join('\n');
+    };
+
+    const arrayBuffer = new ArrayBuffer(10, { maxByteLength: 20 });
+    const arrayBufferBytes = new Uint8Array(arrayBuffer);
+    for (let i = 0; i < arrayBufferBytes.length; i++) arrayBufferBytes[i] = i + 1;
+
+    const blob = new Blob(['hello'], { type: 'text/plain' });
+    const date = new Date('2026-12-12T00:00:00.000Z');
+    const value = {
+      text: 'héllo 😀',
+      ascii: 'plain',
+      nested: ['é', 1n, true, null],
+      date,
+      blob,
+      blobs: new Set([blob]),
+      view: new Uint8Array(arrayBuffer, 3, 4),
+      buffer: arrayBuffer,
+    };
+    const same = async decoded =>
+      decoded.text === value.text &&
+      decoded.ascii === value.ascii &&
+      decoded.nested[0] === 'é' &&
+      decoded.nested[1] === 1n &&
+      decoded.nested[2] === true &&
+      decoded.nested[3] === null &&
+      decoded.date instanceof Date &&
+      decoded.date.getTime() === date.getTime() &&
+      decoded.blob instanceof Blob &&
+      await decoded.blob.text() === 'hello' &&
+      decoded.blobs instanceof Set &&
+      [...decoded.blobs][0] instanceof Blob &&
+      await [...decoded.blobs][0].text() === 'hello' &&
+      decoded.view instanceof Uint8Array &&
+      decoded.view.byteOffset === 3 &&
+      decoded.view.length === 4 &&
+      decoded.view.buffer === decoded.buffer &&
+      decoded.buffer instanceof ArrayBuffer &&
+      decoded.buffer.resizable === true &&
+      decoded.buffer.maxByteLength === 20 &&
+      [...new Uint8Array(decoded.buffer)].join(',') === '1,2,3,4,5,6,7,8,9,10';
+
+    const targets = [];
+    if (typeof SharedArrayBuffer === 'function')
+      targets.push(['growable SharedArrayBuffer', new SharedArrayBuffer(2, { maxByteLength: 1 << 20 })]);
+    else
+      log('SharedArrayBuffer unavailable: serve this page cross-origin isolated');
+    targets.push(['resizable ArrayBuffer', new ArrayBuffer(2, { maxByteLength: 1 << 20 })]);
+
+    for (const [name, buffer] of targets) {
+      try {
+        const codec = binary(buffer).register(extras);
+        const bytes = await codec.encode(value);
+        const decoded = codec.decode(bytes);
+        const fresh = codec.decode(new Uint8Array(bytes));
+        log(name, await same(decoded) && await same(fresh) ? 'roundtrip OK' : 'roundtrip MISMATCH');
+      }
+      catch (error) {
+        log(name, error.name, error.message);
+      }
+    }
+  </script>
+</head>
+<body>
+  <pre id="result"></pre>
+</body>
+</html>

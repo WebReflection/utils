@@ -2,11 +2,19 @@ export type Decoder = {
     data: DataView;
     view: Uint8Array;
     index: number;
+    /**
+     * strings must be copied before decoding
+     */
+    copy: boolean;
 };
 export type Encoder = {
     data: DataView;
     view: Uint8Array;
     index: number;
+    /**
+     * strings must be copied before encoding
+     */
+    copy: boolean;
     grow: (end: number) => boolean;
 };
 /**
@@ -14,12 +22,14 @@ export type Encoder = {
  * @property {DataView} data
  * @property {Uint8Array} view
  * @property {number} index
+ * @property {boolean} copy strings must be copied before decoding
  */
 /**
  * @typedef {Object} Encoder
  * @property {DataView} data
  * @property {Uint8Array} view
  * @property {number} index
+ * @property {boolean} copy strings must be copied before encoding
  * @property {(end: number) => boolean} grow
  */
 /**

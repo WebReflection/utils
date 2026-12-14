@@ -287,6 +287,11 @@ Unlike one-off codecs, `binary` encodes directly into a growable
 needed, and returns a live `Uint8Array` view of the encoded bytes. Decoding the
 view returned by `encode()` reuses the codec's existing `DataView`.
 
+On the Web, `TextEncoder#encodeInto` and `TextDecoder#decode` reject
+`SharedArrayBuffer` and resizable `ArrayBuffer` views. The codec checks that
+once when it is created and copies only the string payload through a temporary
+`ArrayBuffer`; Node uses the direct path.
+
 ```js
 import binary from '@webreflection/utils/binary';
 
@@ -300,13 +305,26 @@ const bytes = codec.encode({ text: 'hello', values: [1, 2, 3n] });
 codec.decode(bytes); // { text: 'hello', values: [1, 2, 3n] }
 ```
 
-`Date` is a built-in custom type and roundtrips as a `Date` instance. Other
-custom types can be added with `codec.register([name, { is, to, from }])`.
-`Map`, `Set` and typed arrays are not supported yet. `toJSON()` is intentionally
-not used: without a matching `fromJSON()` it cannot roundtrip, so types relying
-on it should register explicit `to` / `from` behavior instead. The
-[binary README](./binary/README.md) covers the wire format, custom types,
-symbol semantics, fixed-buffer behavior and the shared-target benchmark.
+`Date` is native and roundtrips as a `Date` instance. `ArrayBuffer`, typed
+arrays and `DataView` are also native: views preserve their backing buffer,
+byte offset and buffer metadata. `Map`, `Set` and `Blob` can be enabled with
+`binary/extras`:
+
+```js
+import extras from '@webreflection/utils/binary/extras';
+
+const codec = binary(buffer).register(extras);
+```
+
+`Blob` is async: `encode()` returns a Promise when a Blob is present, while
+`decode()` still resolves the payload synchronously.
+
+Other custom types can be added with `codec.register([name, { is, to, from }])`.
+`toJSON()` is intentionally not used: without a matching `fromJSON()` it cannot
+roundtrip, so types relying on it should register explicit `to` / `from`
+behavior instead. The [binary README](./binary/README.md) covers the wire
+format, custom types, symbol semantics, fixed-buffer behavior and the
+shared-target benchmark.
 
 
 ## bound-once
