@@ -1,4 +1,4 @@
-import { range } from '../error.js';
+import { range, type } from '../error.js';
 import { VIEW, checkLength, invalid } from './utils.js';
 import { encode as encodeNumber, detail } from './number.js';
 
@@ -6,6 +6,7 @@ import { encode as encodeNumber, detail } from './number.js';
 /** @typedef {import('./utils.js').Decoder} Decoder */
 
 const { ArrayBuffer } = globalThis;
+const { toStringTag } = Symbol;
 
 /**
  * Stable wire ids for views available in this runtime. Missing constructors
@@ -40,6 +41,17 @@ for (const [id, name] of [
     viewTypes[id] = View;
   }
 }
+
+/**
+ * Resolve a view's wire id from its tag.
+ * @param {ArrayBufferView} value
+ * @returns {number}
+ */
+export const idOf = (value) => {
+  const id = viewIds.get(/** @type {any} */ (value)[toStringTag]);
+  if (id !== void 0) return id;
+  return type('Unsupported view type');
+};
 
 /**
  * Write `[VIEW][type id][byteOffset][byteLength]` in one grow.

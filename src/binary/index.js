@@ -1,12 +1,13 @@
 import { range, type } from '../error.js';
-import { ASCII, ASYNC, ARRAY, OBJECT, CUSTOM, FALSE, NULL, NUMBER, BIGINT, STRING, SYMBOL, TRUE, RECURSIVE, BUFFER, DATE, VIEW, createContext, data, writeKind, checkLength, invalid } from './utils.js';
+import { ASCII, ASYNC, ARRAY, OBJECT, CUSTOM, FALSE, NULL, NUMBER, BIGINT, STRING, SYMBOL, TRUE, RECURSIVE, BUFFER, DATE, ERROR, VIEW, createContext, data, writeKind, checkLength, invalid } from './utils.js';
 
 import { encode as encodeBigInt, decode as decodeBigInt } from './bigint.js';
 import { encode as encodeNumber, decode as decodeNumber } from './number.js';
 import { encode as encodeString, decode as decodeString } from './string.js';
 import { encode as encodeSymbol, decode as decodeSymbol } from './symbol.js';
 import { encode as encodeBuffer, decode as decodeBuffer, isShared } from './buffer.js';
-import { encode as encodeView, encodeBytes as encodeViewBytes, decode as decodeView, create as createView, viewIds } from './view.js';
+import { aggregateErrorId, createError, errorId } from './errors.js';
+import { encode as encodeView, encodeBytes as encodeViewBytes, decode as decodeView, create as createView, idOf as viewIdOf } from './view.js';
 
 import { decode as decodeText, encodeInto } from '../text.js';
 
@@ -144,8 +145,6 @@ class Lazy {
 export default function Binary(buffer, byteOffset = 0) {
   /** @type {Map<string, Custom>} */
   const registry = new Map;
-  /** @type {[string, Custom][]} */
-  const registered = [];
   /** @type {Promise<unknown>[]} */
   const lazy = [];
   let lazyIndex = 0;
@@ -212,70 +211,68 @@ export default function Binary(buffer, byteOffset = 0) {
       case 'object': {
         if (!value) return writeKind(context, NULL);
         if (cached(value, cache)) return;
+        if (registry.size) {
+          for (const [k, v] of registry) {
+            if (v.is(value)) {
+              const result = v.to(value);
+              writeKind(context, CUSTOM);
+              write(k, cache);
+              if (isThenable(result)) {
+                const index = lazyIndex++;
+                lazy.push(/** @type {Promise<unknown>} */ (result));
+                encodeNumber(context, index, ASYNC);
+              }
+              else {
+                write(result, cache);
+              }
+              return;
+            }
+          }
+        }
         if (isArray(value)) {
           const length = value.length;
           encodeNumber(context, length, ARRAY);
           for (let i = 0; i < length; i++) write(value[i], cache);
           return;
         }
-        const proto = getPrototypeOf(value);
-        if (proto !== prototype && proto !== null) {
-          if (isView(value)) {
-            const buffer = value.buffer;
-            if (buffer === context.data.buffer)
-              type(`View is the target buffer at byte ${context.index}`);
-            if (isBuffer && isBuffer(value)) {
-              // never publish Node/Bun's shared slab: encode only this Buffer
-              encodeViewBytes(context, value.byteLength);
-              encodeBuffer(context, /** @type {Uint8Array} */ (value));
-              return;
-            }
-            const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
-            const id = viewIds.get(tag);
-            if (id !== void 0) {
-              encodeView(context, value, id);
-              write(buffer, cache);
-              return;
-            }
-          }
-          if (value instanceof ArrayBuffer) {
-            const tag = /** @type {string} */ (/** @type {any} */ (value)[toStringTag]);
-            if (tag === 'ArrayBuffer') {
-              if (value === context.data.buffer)
-                type(`Buffer is the target buffer at byte ${context.index}`);
-              encodeBuffer(context, value);
-              return;
-            }
-          }
-          if (value instanceof Date) {
-            // Date has no native Symbol.toStringTag: undefined means Date
-            const tag = /** @type {string|undefined} */ (/** @type {any} */ (value)[toStringTag]);
-            if (tag === void 0 || tag === 'Date') {
-              encodeDate(context, value);
-              return;
-            }
-          }
-          if (isShared(value))
-            type(`SharedArrayBuffer is not supported at byte ${context.index}`);
-        }
-
-        for (let i = 0; i < registered.length; i++) {
-          const [k, v] = registered[i];
-          if (v.is(value)) {
-            const result = v.to(value);
-            writeKind(context, CUSTOM);
-            write(k, cache);
-            if (isThenable(result)) {
-              const index = lazyIndex++;
-              lazy.push(/** @type {Promise<unknown>} */ (result));
-              encodeNumber(context, index, ASYNC);
-            }
-            else {
-              write(result, cache);
-            }
+        if (isView(value)) {
+          const buffer = value.buffer;
+          if (buffer === context.data.buffer)
+            type(`View is the target buffer at byte ${context.index}`);
+          if (isBuffer && isBuffer(value)) {
+            // never publish Node/Bun's shared slab: encode only this Buffer
+            encodeViewBytes(context, value.byteLength);
+            encodeBuffer(context, /** @type {Uint8Array} */ (value));
             return;
           }
+          encodeView(context, value, viewIdOf(value));
+          write(buffer, cache);
+          return;
         }
+        if (value instanceof ArrayBuffer) {
+          if (value === context.data.buffer)
+            type(`Buffer is the target buffer at byte ${context.index}`);
+          encodeBuffer(context, value);
+          return;
+        }
+        if (value instanceof Date) {
+          encodeDate(context, value);
+          return;
+        }
+        if (value instanceof Error) {
+          const error = /** @type {Error & { cause?: unknown, errors?: unknown }} */ (value);
+          const id = errorId(error);
+          writeKind(context, ERROR);
+          writeKind(context, id);
+          write(error.name, cache);
+          write(error.message, cache);
+          write(error.stack, cache);
+          write(error.cause, cache);
+          if (id === aggregateErrorId) write(error.errors, cache);
+          return;
+        }
+        if (isShared(value))
+          type(`SharedArrayBuffer is not supported at byte ${context.index}`);
 
         const keys = ownKeys(value);
         const length = keys.length;
@@ -470,6 +467,31 @@ export default function Binary(buffer, byteOffset = 0) {
         cache.set(offset, value);
         return value;
       }
+      case ERROR: {
+        const offset = decoder.index;
+        decoder.index += 1;
+        const id = decoder.view[decoder.index];
+        if (id === void 0) invalid('error type', offset + 1);
+        decoder.index += 1;
+        const name = read(cache);
+        const message = read(cache);
+        const stack = read(cache);
+        const error = /** @type {Error & { cause?: unknown, errors?: unknown }} */ (
+          createError(id, name, message, stack, offset + 1)
+        );
+        cache.set(offset, error);
+        const cause = read(cache);
+        if (cause instanceof Lazy)
+          (cause.setters ??= []).push(v => error.cause = v);
+        else if (cause !== null)
+          error.cause = cause;
+        if (id === aggregateErrorId) {
+          const errors = read(cache);
+          if (!Array.isArray(errors)) invalid('error errors', offset + 1);
+          error.errors = errors;
+        }
+        return error;
+      }
       case ARRAY: {
         const offset = decoder.index;
         const length = /** @type {number} */ (decodeNumber(decoder));
@@ -583,7 +605,8 @@ export default function Binary(buffer, byteOffset = 0) {
           case VIEW:
           case CUSTOM:
           case SYMBOL:
-          case DATE: {
+          case DATE:
+          case ERROR: {
             let value = cache.get(target);
             if (value !== void 0) return trackValue(value);
             if (active.has(target))
@@ -723,7 +746,6 @@ export default function Binary(buffer, byteOffset = 0) {
         )
           type(`Invalid custom type "${key}"`);
         registry.set(key, value);
-        registered.push([key, value]);
       }
       return this;
     },

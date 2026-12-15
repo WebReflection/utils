@@ -1,10 +1,13 @@
+import { runInNewContext } from 'node:vm';
 import binary from '../src/binary/index.js';
 import extras, {
   blob as blobCustom,
+  file as fileCustom,
   map as mapCustom,
+  regexp as regexpCustom,
   set as setCustom,
 } from '../src/binary/extras.js';
-import { ASCII, ARRAY, ASYNC, BIGINT, BUFFER, CUSTOM, DATE, FALSE, NULL, NUMBER, OBJECT, RECURSIVE, STRING, SYMBOL, TRUE, VIEW, createContext, writeKind } from '../src/binary/utils.js';
+import { ASCII, ARRAY, ASYNC, BIGINT, BUFFER, CUSTOM, DATE, ERROR, FALSE, NULL, NUMBER, OBJECT, RECURSIVE, STRING, SYMBOL, TRUE, VIEW, createContext, writeKind } from '../src/binary/utils.js';
 import { viewIds, viewTypes } from '../src/binary/view.js';
 import { I8, U8, U16, U64, encode as encodeNumber } from '../src/binary/number.js';
 import { decode as decodeString, encode as encodeString } from '../src/binary/string.js';
@@ -292,6 +295,33 @@ const show = value => {
     () => codec.decode(new Uint8Array([CUSTOM, NUMBER, U8, 1, NULL])),
     'Invalid custom type at byte 1',
   );
+
+  // registered customs take precedence over arrays and native types
+  class ExtendedArray extends Array {}
+  class ExtendedDate extends Date {}
+  const extendedCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }))
+    .register([
+      ['ExtendedArray', {
+        is: value => value instanceof ExtendedArray,
+        to: value => [...value],
+        from: value => new ExtendedArray(...value),
+      }],
+      ['ExtendedDate', {
+        is: value => value instanceof ExtendedDate,
+        to: value => value.getTime(),
+        from: value => new ExtendedDate(value),
+      }],
+    ]);
+  const decodedArray = extendedCodec.decode(
+    extendedCodec.encode(new ExtendedArray(1, 2, 3))
+  );
+  assert(decodedArray instanceof ExtendedArray, 'custom Array subclass instance');
+  assert(same([...decodedArray], [1, 2, 3]), 'custom Array subclass values');
+  const decodedDate = extendedCodec.decode(
+    extendedCodec.encode(new ExtendedDate(1234))
+  );
+  assert(decodedDate instanceof ExtendedDate, 'custom Date subclass instance');
+  assert(decodedDate.getTime() === 1234, 'custom Date subclass time');
 }
 
 // native Date: milliseconds, boundaries and malformed entries
@@ -343,15 +373,115 @@ const show = value => {
   assert(decodedCustomDate.getTime() === 1234, 'extended Date time');
 }
 
+// native Error types, details and malformed entries
+{
+  const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }));
+
+  for (const ErrorType of [
+    Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError,
+  ]) {
+    const error = new ErrorType(`error ${ErrorType.name}`);
+    const decoded = codec.decode(codec.encode(error));
+    assert(decoded instanceof ErrorType, `native ${ErrorType.name}`);
+    assert(decoded.message === error.message, `${ErrorType.name} message`);
+    assert(decoded.stack === error.stack, `${ErrorType.name} stack`);
+  }
+
+  const cause = new RangeError('cause');
+  const typeError = new TypeError('boom');
+  typeError.cause = cause;
+  const decodedError = codec.decode(codec.encode(typeError));
+  assert(decodedError instanceof TypeError, 'Error subclass instance');
+  assert(decodedError.cause instanceof RangeError, 'Error cause');
+  assert(decodedError.cause.message === 'cause', 'Error cause message');
+  const repeatedError = codec.decode(codec.encode([typeError, typeError]));
+  assert(repeatedError[0] === repeatedError[1], 'repeated Error identity');
+
+  const namedError = new Error('plain');
+  namedError.name = 'CustomName';
+  namedError.stack = undefined;
+  const decodedNamed = codec.decode(codec.encode(namedError));
+  assert(decodedNamed instanceof Error, 'named Error instance');
+  assert(decodedNamed.name === 'CustomName', 'named Error name');
+  assert(decodedNamed.cause === undefined, 'missing Error cause');
+
+  class CustomError extends Error {}
+  const decodedCustom = codec.decode(codec.encode(new CustomError('custom')));
+  assert(decodedCustom instanceof Error && !(decodedCustom instanceof CustomError), 'custom Error fallback');
+
+  class TaggedError extends Error {
+    get [Symbol.toStringTag]() {
+      return 'TaggedError';
+    }
+  }
+  const taggedCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }))
+    .register([['TaggedError', {
+      is: value => value instanceof TaggedError,
+      to: value => value.message,
+      from: message => {
+        const error = new TaggedError(/** @type {string} */(message));
+        error.name = 'TaggedError';
+        return error;
+      },
+    }]]);
+  const decodedTagged = taggedCodec.decode(taggedCodec.encode(new TaggedError('tagged')));
+  assert(decodedTagged instanceof TaggedError, 'tagged Error instance');
+  assert(decodedTagged.name === 'TaggedError', 'tagged Error name');
+
+  const aggregate = new AggregateError([new TypeError('inner'), 42], 'aggregate');
+  const decodedAggregate = codec.decode(codec.encode(aggregate));
+  assert(decodedAggregate instanceof AggregateError, 'AggregateError instance');
+  assert(decodedAggregate.message === 'aggregate', 'AggregateError message');
+  assert(decodedAggregate.errors.length === 2, 'AggregateError errors length');
+  assert(decodedAggregate.errors[0] instanceof TypeError, 'AggregateError nested Error');
+  assert(decodedAggregate.errors[1] === 42, 'AggregateError value');
+
+  const domError = new DOMException('dom', 'DataError');
+  const decodedDomError = codec.decode(codec.encode(domError));
+  assert(decodedDomError instanceof DOMException, 'DOMException instance');
+  assert(decodedDomError.name === 'DataError', 'DOMException name');
+  assert(decodedDomError.message === 'dom', 'DOMException message');
+
+  const asyncError = new Error('async');
+  asyncError.cause = new Blob(['cause'], { type: 'text/plain' });
+  const asyncCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }))
+    .register([blobCustom]);
+  const decodedAsyncError = asyncCodec.decode(await asyncCodec.encode(asyncError));
+  assert(decodedAsyncError.cause instanceof Blob, 'async Error cause');
+  assert(await decodedAsyncError.cause.text() === 'cause', 'async Error cause value');
+
+  // malformed error entries
+  throws(RangeError, () => codec.decode(new Uint8Array([ERROR])));
+  throws(RangeError, () => codec.decode(new Uint8Array([ERROR, 255, NULL, NULL, NULL])));
+  throws(RangeError, () => codec.decode(new Uint8Array([ERROR, 0, NULL, NULL, NULL])));
+  throws(RangeError, () => codec.decode(new Uint8Array([
+    ERROR, 0, ASCII, 1, 97, NULL, NULL,
+  ])));
+  throws(RangeError, () => codec.decode(new Uint8Array([
+    ERROR, 0, ASCII, 1, 97, ASCII, 1, 98, NUMBER, U8, 1,
+  ])));
+  const badAggregate = createContext(new ArrayBuffer(64), 0);
+  writeKind(badAggregate, ERROR);
+  writeKind(badAggregate, 7);
+  encodeString(badAggregate, 'AggregateError');
+  encodeString(badAggregate, 'bad');
+  writeKind(badAggregate, NULL);
+  writeKind(badAggregate, NULL);
+  writeKind(badAggregate, NULL);
+  throws(RangeError, () => codec.decode(badAggregate.view.slice(0, badAggregate.index)));
+}
+
 // binary/extras: built-in Map and Set custom types
 {
   const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }));
   assert(codec.register(extras) === codec, 'extras register returns codec');
-  assert(extras.length === 3, 'extras entries');
+  assert(extras.length === 5, 'extras entries');
   assert(
     extras[0] === mapCustom && mapCustom[0] === 'Map' &&
     extras[1] === setCustom && setCustom[0] === 'Set' &&
-    extras[2] === blobCustom && blobCustom[0] === 'Blob',
+    extras[2] === fileCustom && fileCustom[0] === 'File' &&
+    extras[3] === blobCustom && blobCustom[0] === 'Blob' &&
+    extras[4] === regexpCustom && regexpCustom[0] === 'RegExp',
     'extras named exports',
   );
 
@@ -402,10 +532,24 @@ const show = value => {
   const date = new Date('2026-12-12T00:00:00.000Z');
   assert(codec.decode(codec.encode(date)) instanceof Date, 'native Date with extras');
 
-  // without registration Map and Set are encoded as plain objects
+  // RegExp source, flags and lastIndex survive extras registration
+  const regexp = /ab+c/gi;
+  regexp.lastIndex = 3;
+  const regexpCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }))
+    .register([regexpCustom]);
+  const decodedRegExp = regexpCodec.decode(regexpCodec.encode(regexp));
+  assert(decodedRegExp instanceof RegExp, 'RegExp instance');
+  assert(decodedRegExp.source === 'ab+c', 'RegExp source');
+  assert(decodedRegExp.flags === 'gi', 'RegExp flags');
+  assert(decodedRegExp.lastIndex === 3, 'RegExp lastIndex');
+  const repeatedRegExp = regexpCodec.decode(regexpCodec.encode([regexp, regexp]));
+  assert(repeatedRegExp[0] === repeatedRegExp[1], 'repeated RegExp identity');
+
+  // without registration Map, Set and RegExp are plain objects
   const bare = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 }));
   assert(!(bare.decode(bare.encode(map)) instanceof Map), 'Map requires extras');
   assert(!(bare.decode(bare.encode(set)) instanceof Set), 'Set requires extras');
+  assert(!(bare.decode(bare.encode(regexp)) instanceof RegExp), 'RegExp requires extras');
 }
 
 // async extras: Blob resolves before encode settles
@@ -440,6 +584,25 @@ const show = value => {
   // a synchronous failure after an async entry was queued clears the queue
   throws(TypeError, () => codec.encode([blob, Infinity]));
   assert(codec.encode(1) instanceof Uint8Array, 'encode recovers after sync failure');
+}
+
+// async extras: File preserves name, type, lastModified and identity
+{
+  const [, fileEntry] = fileCustom;
+  const file = new File(['hello'], 'greeting.txt', {
+    type: 'text/plain',
+    lastModified: 123456789,
+  });
+  assert(fileEntry.is(file), 'File is');
+  const codec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register(extras);
+  const decoded = codec.decode(await codec.encode(file));
+  assert(decoded instanceof File, 'File instance');
+  assert(decoded.name === 'greeting.txt', 'File name');
+  assert(decoded.type === 'text/plain', 'File type');
+  assert(decoded.lastModified === 123456789, 'File lastModified');
+  assert(await decoded.text() === 'hello', 'File bytes');
+  const repeated = codec.decode(await codec.encode([file, file]));
+  assert(repeated[0] === repeated[1], 'repeated File identity');
 }
 
 // async encode failures reject and clear pending work
@@ -770,7 +933,7 @@ const show = value => {
     get [Symbol.toStringTag]() { return 'OddView'; }
   }
   const odd = new OddView([1, 2, 3]);
-  assert(!(codec.decode(codec.encode(odd)) instanceof OddView), 'extended view requires registry');
+  throws(TypeError, () => codec.encode(odd), 'Unsupported view type');
   const oddCodec = binary(new ArrayBuffer(2, { maxByteLength: 1 << 20 })).register([
     ['OddView', {
       is: value => value instanceof OddView,
@@ -781,6 +944,12 @@ const show = value => {
   const decodedOdd = oddCodec.decode(oddCodec.encode(odd));
   assert(decodedOdd instanceof OddView, 'extended view instance');
   assert(same([...decodedOdd], [1, 2, 3]), 'extended view values');
+
+  // a cross-realm view with an unknown tag is rejected
+  const crossView = runInNewContext(
+    'Object.defineProperty(new Uint8Array([1, 2]), Symbol.toStringTag, { value: "CrossView" })'
+  );
+  throws(TypeError, () => codec.encode(crossView), 'Unsupported view type');
 
   // a view of the codec target cannot be encoded in place
   const target = new ArrayBuffer(16, { maxByteLength: 32 });

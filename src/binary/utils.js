@@ -32,6 +32,9 @@ export const SYMBOL     = 1 << 5;
 export const OBJECT     = 1 << 6;
 
 /** @internal */
+export const ERROR      = OBJECT | STRING;
+
+/** @internal */
 export const ARRAY      = 1 << 7;
 
 /** @internal */

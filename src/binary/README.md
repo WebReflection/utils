@@ -3,6 +3,11 @@
 A compact, self-describing binary codec for JSON-shaped object graphs written
 into a **caller-owned growable buffer**.
 
+The core format targets JSON-compatible values, with native support for
+`bigint`, symbols, `Date`, common `Error` types, `ArrayBuffer` and typed-array
+/ `DataView` views. Other structured-clone-compatible types available in both
+latest Node.js and browsers are opt-in through `binary/extras`.
+
 It is designed for the `SharedArrayBuffer` / resizable `ArrayBuffer` use case:
 the producer keeps one buffer, encodes directly into it, and publishes a
 `Uint8Array` view of the result. There is no intermediate output allocation,
@@ -221,14 +226,16 @@ string, and does not need an extra.
 | `Array` | holes and `undefined` become `null` |
 | plain `Object` | own string and symbol keys; `__proto__` is created as data |
 | `Date` | native, encoded as epoch milliseconds |
+| `Error` | native common Error subclasses, stack, cause, `AggregateError` and `DOMException` |
 | `ArrayBuffer` | native, fixed or resizable |
 | `ArrayBufferView` | typed arrays and `DataView`; backing buffer is preserved |
 | registered custom types | `is` / `to` / `from` registry |
 | shared references | repeated values use `RECURSIVE` offsets |
 | cycles | object and array cycles are preserved |
 
-`Date`, `ArrayBuffer`, typed arrays and `DataView` are supported directly.
-`Map`, `Set` and `Blob` are opt-in through `binary/extras`:
+`Date`, `Error`, `ArrayBuffer`, typed arrays and `DataView` are supported
+directly. `Map`, `Set`, `Blob`, `File` and `RegExp` are opt-in through
+`binary/extras`:
 
 ```js
 import binary from '@webreflection/utils/binary';
@@ -237,7 +244,7 @@ import extras from '@webreflection/utils/binary/extras';
 const codec = binary(buffer).register(extras);
 ```
 
-Register only `map` and `set` when `encode()` must stay synchronous.
+Register only `map`, `set` and `regexp` when `encode()` must stay synchronous.
 
 ### Why not `toJSON`?
 
@@ -280,29 +287,33 @@ do not travel as type names. Use stable application names such as `"Point"` or
 
 ### Built-in extras
 
-`binary/extras` exports `map`, `set` and `blob` individually, plus the default
-array that registers all three:
+`binary/extras` exports `map`, `set`, `file`, `blob` and `regexp` individually,
+plus the default array that registers all five:
 
 ```js
-import extras, { map, set, blob } from '@webreflection/utils/binary/extras';
+import extras, { map, set, regexp } from '@webreflection/utils/binary/extras';
 
-binary(buffer).register([map, set]); // no Blob, encode stays synchronous
-binary(buffer).register(extras);     // Map, Set and Blob
+binary(buffer).register([map, set, regexp]); // no File/Blob, encode stays synchronous
+binary(buffer).register(extras);             // Map, Set, File, Blob and RegExp
 ```
 
-`Blob` is an async custom type: `encode()` resolves after its bytes and type
-are appended, while `decode()` rebuilds it synchronously. All three preserve
-repeated references through the regular `RECURSIVE` cache.
+`RegExp` preserves `source`, `flags` and `lastIndex`. `File` and `Blob` are
+async custom types: `encode()` resolves after their bytes and metadata are
+appended, while `decode()` rebuilds them synchronously. `File` preserves
+`name`, `type` and `lastModified`; `File` is registered before `Blob` so it is
+not encoded as a plain `Blob`. All five preserve repeated references through
+the regular `RECURSIVE` cache.
 
 ### Overriding native entries
 
-Views, `ArrayBuffer` and `Date` are dispatched natively by their
-`Symbol.toStringTag`. A typed array, `ArrayBuffer` or `Date` subclass that
-overrides its tag skips the native entry and falls through to the custom
-registry, where it can get a dedicated `is` / `to` / `from` converter. Native
-`Date` has no tag by default, so an `undefined` tag means `Date`. Node/Bun
-`Buffer` is the exception: it is always normalized to a portable
-`Uint8Array`, because its prototype is not owned by the application.
+The custom registry is checked first for every non-null, uncached object, so a
+registered converter can override arrays (including `Array` subclasses), typed
+arrays, `ArrayBuffer`, `Date`, `Error` and Node/Bun `Buffer`. If no custom
+matches, native runtime types are encoded directly. A view subclass that
+overrides its `Symbol.toStringTag` without a registered converter is rejected
+as an unsupported view type. By default Node/Bun `Buffer` is normalized to a
+portable `Uint8Array` from its own byte range rather than the shared 64 KiB
+slab.
 
 ## Wire format
 
@@ -321,6 +332,7 @@ Every entry begins with a kind byte:
 | `SYMBOL` | 32 | string encoding of a portable representation |
 | `OBJECT` | 64 | number payload: size, then key/value pairs |
 | `BUFFER` | 68 | number-encoded byte length + max byte length + raw bytes |
+| `ERROR` | 80 | error type id + name + message + stack + cause (+ errors) |
 | `ARRAY` | 128 | number payload: length, then items |
 | `VIEW` | 132 | view type id + byte offset + byte length + buffer entry |
 | `CUSTOM` | 192 | string name + intermediate value |
@@ -402,6 +414,24 @@ view's `byteOffset`, its length, the buffer size and bytes outside the view.
 `Date` entries are encoded as `[DATE][number milliseconds]` and roundtrip as
 `Date` instances.
 
+Error entries are encoded as:
+
+```text
+[ERROR][error type id][name][message][stack][cause][errors?]
+```
+
+`name`, `message`, `stack` and `cause` are normal encoded values; absent
+`stack`/`cause` use `null`. `errors` is appended only for `AggregateError`.
+Error type ids are stable:
+
+| id | type | id | type |
+| --: | :-- | --: | :-- |
+| 0 | `Error` | 5 | `TypeError` |
+| 1 | `EvalError` | 6 | `URIError` |
+| 2 | `RangeError` | 7 | `AggregateError` |
+| 3 | `ReferenceError` | 8 | `DOMException` |
+| 4 | `SyntaxError` | | |
+
 Bigints outside the signed/unsigned 64-bit range are encoded as:
 
 ```text
@@ -442,6 +472,11 @@ slot.
   single encoded string is `(2 ** 32) / 3 - 10` UTF-16 code units.
 - **Date**: encoded as epoch milliseconds. Invalid dates (`NaN` time) are
   rejected on encode; repeated `Date` references preserve identity.
+- **Errors**: common built-in Error subclasses preserve their constructor,
+  `name`, `message`, `stack` and `cause`; `AggregateError` also preserves its
+  `errors`; `DOMException` preserves its name and message. Custom Error
+  subclasses can be handled by registered converters; otherwise they fall back
+  to `Error`. Repeated Error references preserve identity.
 - **Buffers**: `ArrayBuffer` values preserve their bytes, current
   `byteLength`, whether they are resizable, and `maxByteLength`.
   `SharedArrayBuffer` values are rejected for now.
@@ -452,8 +487,9 @@ slot.
   explicit length: JavaScript cannot distinguish a length-tracking view from
   an explicit-length one, so decoded views do not follow later buffer resizes.
   Node/Bun `Buffer` values are encoded from their own byte range, not the
-  shared 64 KiB slab, and intentionally decode as `Uint8Array`. This native
-  normalization cannot be overridden with `register()`.
+  shared 64 KiB slab, and by default decode as `Uint8Array`; a registered
+  custom converter can override that behavior. Custom `Symbol.toStringTag`
+  values do not affect native dispatch.
 - **Async**: a `to()` returning a thenable appends its resolved intermediate
   after the root graph. `encode()` returns a Promise only then; `decode()`
   remains synchronous. Async values may appear inside synchronous custom

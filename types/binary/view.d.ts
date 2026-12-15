@@ -9,6 +9,12 @@ export declare const viewIds: Map<string, number>;
 /** @type {any[]} */
 export declare const viewTypes: any[];
 /**
+ * Resolve a view's wire id from its tag.
+ * @param {ArrayBufferView} value
+ * @returns {number}
+ */
+export declare const idOf: (value: ArrayBufferView) => number;
+/**
  * Encode the view entry head. The backing buffer follows as the next value.
  * @param {Encoder} context
  * @param {ArrayBufferView} value

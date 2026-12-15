@@ -306,12 +306,16 @@ const bytes = codec.encode({ text: 'hello', values: [1, 2, 3n] });
 codec.decode(bytes); // { text: 'hello', values: [1, 2, 3n] }
 ```
 
-`Date` is native and roundtrips as a `Date` instance. `ArrayBuffer`, typed
-arrays and `DataView` are also native: views preserve their backing buffer,
-byte offset and buffer metadata and use stable one-byte type ids on the wire.
-Wide bigints use packed raw bytes, and short ASCII strings use a dedicated
-kind with a one-byte length. Node/Bun `Buffer` normalizes to `Uint8Array`.
-`Map`, `Set` and `Blob` can be enabled with `binary/extras`:
+The core format targets JSON-compatible values, with native support for
+`bigint`, symbols, `Date`, common `Error` types, `ArrayBuffer` and typed-array
+/ `DataView` views. Views preserve their backing buffer, byte offset and buffer
+metadata and use stable one-byte type ids on the wire. Errors preserve built-in
+subclasses, stack, cause, `AggregateError.errors` and `DOMException`. Wide
+bigints use packed raw bytes, and short ASCII strings use a dedicated kind with
+a one-byte length. Node/Bun `Buffer` normalizes to `Uint8Array` unless a
+registered custom converter matches it.
+
+`Map`, `Set`, `File`, `Blob` and `RegExp` can be enabled with `binary/extras`:
 
 ```js
 import extras from '@webreflection/utils/binary/extras';
@@ -319,9 +323,10 @@ import extras from '@webreflection/utils/binary/extras';
 const codec = binary(buffer).register(extras);
 ```
 
-`Blob` is async: `encode()` returns a Promise when a registered `to()` returns a
-thenable, while `decode()` still resolves the payload synchronously. Register
-only `map` and `set` from `binary/extras` when `encode()` must stay synchronous.
+`Blob` and `File` are async: `encode()` returns a Promise when a registered
+`to()` returns a thenable, while `decode()` still resolves the payload
+synchronously. Register only `map`, `set` and `regexp` from `binary/extras`
+when `encode()` must stay synchronous.
 
 Other custom types can be added with `codec.register([[name, { is, to, from }]])`.
 `toJSON()` is intentionally not used: without a matching `fromJSON()` it cannot
