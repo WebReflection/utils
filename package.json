@@ -1,6 +1,6 @@
 {
   "name": "@webreflection/utils",
-  "version": "0.5.4",
+  "version": "0.6.0",
   "type": "module",
   "types": {
     "./accessor": "./types/accessor.d.ts",
