@@ -1,5 +1,6 @@
 // @ts-check
 
+import { type } from './error.js';
 import Map from './map.js';
 import { array } from './empty.js';
 
@@ -16,13 +17,6 @@ import { array } from './empty.js';
  * @property {RegistryValidator<Value>} [value] Accepts or rejects candidate values.
  * @property {boolean} [unique] When true, stored keys cannot be replaced or removed.
  */
-
-/**
- * @param {unknown[]} parts
- */
-const fail = (...parts) => {
-  throw new TypeError(parts.map(String).join(' '));
-};
 
 /** @type {RegistryOptions} */
 const defaultOptions = {
@@ -72,7 +66,7 @@ export default class Registry extends Map {
   }
 
   clear() {
-    if (this.#unique) fail('Unable to clear registry with unique keys');
+    if (this.#unique) type('Unable to clear registry with unique keys');
     super.clear();
   }
 
@@ -84,7 +78,7 @@ export default class Registry extends Map {
    * @throws {TypeError} If the key exists and unique-key protection is enabled.
    */
   delete(key) {
-    if (this.#unique && super.has(key)) fail('Unable to remove key:', key);
+    if (this.#unique && super.has(key)) type(['Unable to remove key:', key].join(' '));
     return super.delete(key);
   }
 
@@ -95,9 +89,9 @@ export default class Registry extends Map {
    * @throws {TypeError} If the key, value, or uniqueness check fails.
    */
   set(key, value) {
-    if (!this.#key(key)) fail('Invalid key:', key);
-    if (!this.#value(value)) fail('Invalid value:', value);
-    if (this.#unique && super.has(key)) fail('Duplicate key:', key);
+    if (!this.#key(key)) type(['Invalid key:', key].join(' '));
+    if (!this.#value(value)) type(['Invalid value:', value].join(' '));
+    if (this.#unique && super.has(key)) type(['Duplicate key:', key].join(' '));
     return super.set(key, value);
   }
 }

@@ -12,6 +12,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[ascii](./src#ascii)** - basic string-to-buffer conversion without validation
   * **[async-accessor](./src#async-accessor)** - wrap a `{ get, set }` descriptor as one async function: zero args read, one arg write
   * **[base64](./src#base64)** - encode and decode binary data as base64 strings, with optional compression - `base64/decode`, `base64/encode`, `base64/stream`, and `base64/transformer` provide respective utilities
+  * **[binary](./src#binary)** - caller-owned growable `SharedArrayBuffer` / resizable `ArrayBuffer` binary codec for JSON-shaped graphs, bigint, `Date`, `Error`, `ArrayBuffer` and typed-array views, symbols, arrays, objects, shared references and cycles
   * **[bound-once](./src#bound-once)** - retrieve unique bound methods per realm
   * **[bound-key](./src#bound-key)** - cache bound functions per context key, for DOM and other reuse
   * **[bound](./src#bound)** - retrieve one-off bound methods
@@ -30,6 +31,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[dom-raf](./src#dom-raf)** - continuous `requestAnimationFrame` loop with a handle exposing per-frame `delta`, a `running` flag, and `cancel` (also implicitly via `cancelAnimationFrame(this)`)
   * **[dom-signals](./src#dom-signals)** - [signals](./src#signals) plus DOM subscribe/unsubscribe via [dom-observer](./src#dom-observer) so detached nodes cannot leak listeners
   * **[empty](./src#empty)** - frozen shared empty references: array, object, or null-prototype object
+  * **[error](./src#error)** - shared one-line helpers that create and throw `Error`, `SyntaxError`, `RangeError`, or `TypeError`
   * **[fetch](./src#fetch)** - proxied `fetch` that exposes Response fields as thenables (`await fetch(url).text`, `await fetch(url).status`)
   * **[global](./src#global)** - lazily trap `globalThis` so native constructors and prototypes cannot be polluted after first access
   * **[has-own](./src#has-own)** - quick polyfill for `Object.hasOwn()` on older browsers
@@ -41,6 +43,7 @@ A curated, *TypeScript*-friendly [collection](./src/) of utilities:
   * **[libwabt](./src#libwabt)** - bootstrap the original WABT `libwabt.js` in place to parse, test, and convert WAT ↔ WASM with no extra files; [wat-tag](./src#wat-tag) wraps the common compile-and-instantiate path as a template tag
   * **[map](./src#map)** - native `Map` subclass with [Map `put`](#map-put-convention)
   * **[next-resolver](./src#next-resolver)** - unique ID + promise pairs; the old [next-resolver](https://github.com/WebReflection/next-resolver) module, brought in to drop that package's heavy `@webreflection/utils` dependency and keep size constrained
+  * **[number](./src#number)** - compact, self-describing binary codec for JS numbers and bigints: canonical integer widths, lossless F16/F32/F64 narrowing, and hex bigints beyond 64 bits
   * **[password](./src#password)** - authenticate and encrypt data with AES-GCM around a provided password (optionally peppered), returning base64 (optionally compressed) or ArrayBuffer
   * **[plain-tag](./src#plain-tag)** - transform a generic template tag into a plain string
   * **[python-tag](./src#python-tag)** - bootstrap Pyodide or MicroPython and run Python via a template tag, a string call, or a bound options tag

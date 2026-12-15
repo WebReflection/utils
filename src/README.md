@@ -276,6 +276,70 @@ Both `stream` and `Transformer` are also available as standalone subpaths:
 `@webreflection/utils/base64/stream` and `@webreflection/utils/base64/transformer`.
 
 
+## binary
+
+A reusable, caller-owned growable binary codec for JSON-shaped object graphs:
+finite numbers, bigint, strings, symbols, booleans, `null`, arrays, plain
+objects, shared references and cycles.
+
+The primary goal is reusing one growable `SharedArrayBuffer` or resizable
+`ArrayBuffer` across messages. Unlike one-off codecs, `binary` encodes directly
+into it, grows it exponentially from a 64 KiB floor when needed, and returns a
+live `Uint8Array` view of the encoded bytes; decoding that view reuses the
+codec's existing `DataView`. In the included benchmark suite it is the
+full-coverage leader and the only full-coverage codec that can automatically
+grow a caller-owned `SharedArrayBuffer` target.
+
+On the Web, `TextEncoder#encodeInto` and `TextDecoder#decode` reject
+`SharedArrayBuffer` and resizable `ArrayBuffer` views. The codec checks that
+once at module load and copies only the string payload through a temporary
+`ArrayBuffer`; Node uses the direct path.
+
+```js
+import binary from '@webreflection/utils/binary';
+
+const buffer = new SharedArrayBuffer(1024, {
+  maxByteLength: 16 * 1024 * 1024,
+});
+
+const codec = binary(buffer);
+const bytes = codec.encode({ text: 'hello', values: [1, 2, 3n] });
+
+codec.decode(bytes); // { text: 'hello', values: [1, 2, 3n] }
+```
+
+The core format targets JSON-compatible values, with native support for
+`bigint`, symbols, `Date`, common `Error` types, `ArrayBuffer` and typed-array
+/ `DataView` views. Views preserve their backing buffer, byte offset and buffer
+metadata and use stable one-byte type ids on the wire. Errors preserve built-in
+subclasses, stack, cause, `AggregateError.errors` and `DOMException`. Wide
+bigints use packed raw bytes, and short ASCII strings use a dedicated kind with
+a one-byte length. Node/Bun `Buffer` normalizes to `Uint8Array` unless a
+registered custom converter matches it.
+
+`Map`, `Set`, `File`, `Blob` and `RegExp` can be enabled with `binary/extras`:
+
+```js
+import extras from '@webreflection/utils/binary/extras';
+
+const codec = binary(buffer).register(extras);
+```
+
+`Blob` and `File` are async: `encode()` returns a Promise when a registered
+`to()` returns a thenable, while `decode()` still resolves the payload
+synchronously. Register only `map`, `set` and `regexp` from `binary/extras`
+when `encode()` must stay synchronous. Browser-only structured-clone types
+(`ImageData`, DOM geometry types, `FileList`) are also exported with safe
+no-op placeholders when unavailable.
+
+Other custom types can be added with `codec.register([[name, { is, to, from }]])`.
+`toJSON()` is intentionally not used: without a matching `fromJSON()` it cannot
+roundtrip, so types relying on it should register explicit `to` / `from`
+behavior instead. The [binary README](./binary/README.md) covers the wire
+format, custom types, symbol semantics, fixed-buffer behavior and the
+shared-target benchmark.
+
+
 ## bound-once
 
 This is equivalent to **bound**, except each bound method is created only once. It is useful when bound method identity must be preserved across multiple calls.
@@ -942,6 +1006,30 @@ const items = [...array, 'new'];
 - `array` — a frozen, shared empty array (`readonly never[]`)
 - `object` — a frozen, shared empty object (`Readonly<Record<string, never>>`)
 - `nil` — a frozen, shared empty object with a `null` prototype
+
+
+## error
+
+Shared one-line helpers that create and throw the matching native error. They
+keep a single error entry point across the project and avoid repeating
+`throw new …` boilerplate.
+
+```js
+import { error, syntax, range, type } from '@webreflection/utils/error';
+
+try {
+  type('Expected a string');
+}
+catch (thrown) {
+  console.log(thrown instanceof TypeError);
+  // true
+}
+```
+
+- `error(message)` — throws `Error`
+- `syntax(message)` — throws `SyntaxError`
+- `range(message)` — throws `RangeError`
+- `type(message)` — throws `TypeError`
 
 
 ## fetch
