@@ -1,8 +1,11 @@
 # Binary codec benchmark — preallocated target
 
 Compares `@webreflection/utils/binary` with other projects that encode
-JSON-shaped data, references and cycles into bytes. The target use case is a
-caller-owned shared buffer, not one-off binary conversion.
+JSON-shaped data, references and cycles into bytes. The primary use case is
+reusing a caller-owned growable `SharedArrayBuffer` (or resizable
+`ArrayBuffer`) across messages, not one-off binary conversion. In this suite
+`utils/binary` is the full-coverage leader and the only full-coverage codec
+that can automatically grow a caller-owned `SharedArrayBuffer` target.
 
 The shared-target cases include JSON-shaped values, repeated object keys and
 typed-array views over distinct buffers. `Date`, `ArrayBuffer` and typed-array

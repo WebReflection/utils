@@ -278,15 +278,17 @@ Both `stream` and `Transformer` are also available as standalone subpaths:
 
 ## binary
 
-A caller-owned growable binary codec for JSON-shaped object graphs: finite
-numbers, bigint, strings, symbols, booleans, `null`, arrays, plain objects,
-shared references and cycles.
+A reusable, caller-owned growable binary codec for JSON-shaped object graphs:
+finite numbers, bigint, strings, symbols, booleans, `null`, arrays, plain
+objects, shared references and cycles.
 
-Unlike one-off codecs, `binary` encodes directly into a growable
-`SharedArrayBuffer` or resizable `ArrayBuffer`, grows it exponentially from a
-64 KiB floor when needed, and returns a live `Uint8Array` view of the encoded
-bytes. Decoding the view returned by `encode()` reuses the codec's existing
-`DataView`.
+The primary goal is reusing one growable `SharedArrayBuffer` or resizable
+`ArrayBuffer` across messages. Unlike one-off codecs, `binary` encodes directly
+into it, grows it exponentially from a 64 KiB floor when needed, and returns a
+live `Uint8Array` view of the encoded bytes; decoding that view reuses the
+codec's existing `DataView`. In the included benchmark suite it is the
+full-coverage leader and the only full-coverage codec that can automatically
+grow a caller-owned `SharedArrayBuffer` target.
 
 On the Web, `TextEncoder#encodeInto` and `TextDecoder#decode` reject
 `SharedArrayBuffer` and resizable `ArrayBuffer` views. The codec checks that
@@ -326,7 +328,9 @@ const codec = binary(buffer).register(extras);
 `Blob` and `File` are async: `encode()` returns a Promise when a registered
 `to()` returns a thenable, while `decode()` still resolves the payload
 synchronously. Register only `map`, `set` and `regexp` from `binary/extras`
-when `encode()` must stay synchronous.
+when `encode()` must stay synchronous. Browser-only structured-clone types
+(`ImageData`, DOM geometry types, `FileList`) are also exported with safe
+no-op placeholders when unavailable.
 
 Other custom types can be added with `codec.register([[name, { is, to, from }]])`.
 `toJSON()` is intentionally not used: without a matching `fromJSON()` it cannot

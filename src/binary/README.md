@@ -8,11 +8,21 @@ The core format targets JSON-compatible values, with native support for
 / `DataView` views. Other structured-clone-compatible types available in both
 latest Node.js and browsers are opt-in through `binary/extras`.
 
-It is designed for the `SharedArrayBuffer` / resizable `ArrayBuffer` use case:
-the producer keeps one buffer, encodes directly into it, and publishes a
-`Uint8Array` view of the result. There is no intermediate output allocation,
-no second copy, and no `DataView` creation when decoding the view that
-`encode()` returned.
+## Primary goal: reusable growable buffers
+
+The primary goal is to **reuse one caller-owned growable `SharedArrayBuffer` or
+resizable `ArrayBuffer`** across messages, with the codec writing directly into
+it and growing it only when needed. The producer keeps the same target, encodes
+into it, and publishes a `Uint8Array` view of the result. There is no
+per-message output allocation, no second copy into the shared target, and no
+new `DataView` when decoding the view that `encode()` returned.
+
+In the [`test/benchmark`](../../test/benchmark/README.md) suite, `binary` is
+the **full-coverage leader** and the only full-coverage codec that can write
+directly into and automatically grow a caller-owned `SharedArrayBuffer` or
+resizable `ArrayBuffer`. Other codecs either allocate and copy, require
+preallocated capacity, cannot represent the full graph feature set, or do not
+support `SharedArrayBuffer` targets.
 
 ```js
 import binary from '@webreflection/utils/binary';
@@ -287,8 +297,13 @@ do not travel as type names. Use stable application names such as `"Point"` or
 
 ### Built-in extras
 
-`binary/extras` exports `map`, `set`, `file`, `blob` and `regexp` individually,
-plus the default array that registers all five:
+Every extras entry is bootstrapped from its native constructor when available.
+When a constructor is missing, its named export remains a valid `[name, Custom]`
+tuple using shared `is: () => false` / no-op `to`/`from` functions, and it is
+omitted from the default `extras` array.
+
+`binary/extras` exports `map`, `set`, `file`, `blob` and `regexp`
+individually, plus the default array that registers all available entries:
 
 ```js
 import extras, { map, set, regexp } from '@webreflection/utils/binary/extras';
@@ -303,6 +318,21 @@ appended, while `decode()` rebuilds them synchronously. `File` preserves
 `name`, `type` and `lastModified`; `File` is registered before `Blob` so it is
 not encoded as a plain `Blob`. All five preserve repeated references through
 the regular `RECURSIVE` cache.
+
+#### Web structured-clone extras
+
+The module also exports web-only entries for `ImageData`, `DOMMatrix`,
+`DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`,
+`DOMRectReadOnly`, `DOMQuad` and `FileList` as `imageData`, `domMatrix`,
+`domMatrixReadOnly`, `domPoint`, `domPointReadOnly`, `domRect`,
+`domRectReadOnly`, `domQuad` and `fileList`. The default `extras` array includes
+the ones available in the current environment.
+
+Web entries follow the same constructor-presence bootstrap: when available they
+use native conversion paths, and when missing they become the shared no-op
+placeholder tuple. `FileList` is async because it reads `File` bytes. Types
+that cannot be reconstructed synchronously (such as `ImageBitmap`) or are
+transfer-only (`OffscreenCanvas`) are intentionally not included.
 
 ### Overriding native entries
 
@@ -511,16 +541,17 @@ with the first-message growth path measured separately.
 
 Headlines from the shared-target run:
 
-- this codec is the only full-coverage participant that can grow the target
-  automatically;
-- it wins short and large ASCII strings, array cycles and symbols;
+- this codec is the full-coverage leader across the 16-case suite and the only
+  full-coverage participant that can grow the target automatically;
+- it wins short/1 KiB/64 KiB ASCII strings, array cycles, wide BigInt and
+  symbols;
 - native `v8` and `JSON`, plus optimized CBOR/MessagePack codecs, are faster on
   several plain payloads after they allocate and copy into the target;
 - no case currently wins on encoded size; compact CBOR/MessagePack output is
   smaller.
 
-That is the trade-off: direct writes into a caller-owned shared buffer versus a
-faster allocation-and-copy path.
+That is the trade-off: direct writes into a reusable caller-owned shared buffer
+versus a faster allocation-and-copy path for codecs that do not own the target.
 
 ## Development
 

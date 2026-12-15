@@ -2,7 +2,16 @@ import { runInNewContext } from 'node:vm';
 import binary from '../src/binary/index.js';
 import extras, {
   blob as blobCustom,
+  domMatrix as domMatrixCustom,
+  domMatrixReadOnly as domMatrixReadOnlyCustom,
+  domPoint as domPointCustom,
+  domPointReadOnly as domPointReadOnlyCustom,
+  domQuad as domQuadCustom,
+  domRect as domRectCustom,
+  domRectReadOnly as domRectReadOnlyCustom,
   file as fileCustom,
+  fileList as fileListCustom,
+  imageData as imageDataCustom,
   map as mapCustom,
   regexp as regexpCustom,
   set as setCustom,
@@ -550,6 +559,30 @@ const show = value => {
   assert(!(bare.decode(bare.encode(map)) instanceof Map), 'Map requires extras');
   assert(!(bare.decode(bare.encode(set)) instanceof Set), 'Set requires extras');
   assert(!(bare.decode(bare.encode(regexp)) instanceof RegExp), 'RegExp requires extras');
+}
+
+// web-only extras degrade to shared no-op entries when unavailable
+{
+  const webExports = [
+    imageDataCustom,
+    domMatrixCustom,
+    domMatrixReadOnlyCustom,
+    domPointCustom,
+    domPointReadOnlyCustom,
+    domRectCustom,
+    domRectReadOnlyCustom,
+    domQuadCustom,
+    fileListCustom,
+  ];
+  for (const entry of webExports) {
+    const name = entry[0];
+    if (typeof globalThis[name] === 'function') continue;
+    assert(entry[1].is === imageDataCustom[1].is, `${name} shared is`);
+    assert(entry[1].to === entry[1].from, `${name} shared noop`);
+    assert(entry[1].is({}) === false, `${name} never matches`);
+    assert(entry[1].to() === undefined, `${name} noop to`);
+    assert(entry[1].from() === undefined, `${name} noop from`);
+  }
 }
 
 // async extras: Blob resolves before encode settles
@@ -1463,6 +1496,203 @@ const show = value => {
   assert(scoped[2].blob instanceof Blob, 'new-scope container tracking');
   assert(await scoped[1].blob.text() === 'scoped', 'same-scope blob value');
   assert(await scoped[2].blob.text() === 'scoped', 'new-scope blob value');
+}
+
+// web-only extras: real converters when classes are available
+{
+  const saved = {};
+  const names = [
+    'DataTransfer',
+    'DOMMatrix',
+    'DOMMatrixReadOnly',
+    'DOMPoint',
+    'DOMPointReadOnly',
+    'DOMQuad',
+    'DOMRect',
+    'DOMRectReadOnly',
+    'FileList',
+    'ImageData',
+  ];
+
+  class FakeImageData {
+    constructor(data, width, height, options = {}) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+      this.colorSpace = options.colorSpace;
+    }
+  }
+
+  class FakeMatrix {
+    constructor(values) {
+      if (values.length === 6) {
+        this.is2D = true;
+        [this.a, this.b, this.c, this.d, this.e, this.f] = values;
+      }
+      else {
+        this.is2D = false;
+        const keys = [
+          'm11', 'm12', 'm13', 'm14',
+          'm21', 'm22', 'm23', 'm24',
+          'm31', 'm32', 'm33', 'm34',
+          'm41', 'm42', 'm43', 'm44',
+        ];
+        keys.forEach((key, i) => this[key] = values[i]);
+      }
+    }
+    toFloat64Array() {
+      if (this.is2D) {
+        return [
+          this.a, this.b, 0, 0,
+          this.c, this.d, 0, 0,
+          0, 0, 1, 0,
+          this.e, this.f, 0, 1,
+        ];
+      }
+      return [
+        this.m11, this.m12, this.m13, this.m14,
+        this.m21, this.m22, this.m23, this.m24,
+        this.m31, this.m32, this.m33, this.m34,
+        this.m41, this.m42, this.m43, this.m44,
+      ];
+    }
+  }
+
+  class FakeMatrixReadOnly extends FakeMatrix {}
+  class FakePoint {
+    constructor(x, y, z, w) {
+      this.x = x;
+      this.y = y;
+      this.z = z;
+      this.w = w;
+    }
+  }
+  class FakePointReadOnly extends FakePoint {}
+  class FakeRect {
+    constructor(x, y, width, height) {
+      this.x = x;
+      this.y = y;
+      this.width = width;
+      this.height = height;
+    }
+  }
+  class FakeRectReadOnly extends FakeRect {}
+  class FakeQuad {
+    constructor(p1, p2, p3, p4) {
+      this.p1 = p1;
+      this.p2 = p2;
+      this.p3 = p3;
+      this.p4 = p4;
+    }
+  }
+  class FakeFileList {
+    constructor(files) {
+      this.files = files;
+    }
+    [Symbol.iterator]() {
+      return this.files[Symbol.iterator]();
+    }
+  }
+  class FakeDataTransfer {
+    constructor() {
+      const files = [];
+      this.items = {
+        add: file => files.push(file),
+      };
+      this.files = new FakeFileList(files);
+    }
+  }
+
+  for (const name of names)
+    saved[name] = globalThis[name];
+
+  Object.assign(globalThis, {
+    DataTransfer: FakeDataTransfer,
+    DOMMatrix: FakeMatrix,
+    DOMMatrixReadOnly: FakeMatrixReadOnly,
+    DOMPoint: FakePoint,
+    DOMPointReadOnly: FakePointReadOnly,
+    DOMQuad: FakeQuad,
+    DOMRect: FakeRect,
+    DOMRectReadOnly: FakeRectReadOnly,
+    FileList: FakeFileList,
+    ImageData: FakeImageData,
+  });
+
+  try {
+    const webExtras = await import('../src/binary/extras.js?web');
+    assert(webExtras.default.length === 14, 'web extras default length');
+
+    const [, imageEntry] = webExtras.imageData;
+    const data = new Uint8ClampedArray([1, 2, 3, 4]);
+    const image = new FakeImageData(data, 1, 1, { colorSpace: 'display-p3' });
+    assert(imageEntry.is(image), 'ImageData is');
+    const imageBack = imageEntry.from(imageEntry.to(image));
+    assert(imageBack instanceof FakeImageData, 'ImageData from');
+    assert(imageBack.width === 1 && imageBack.height === 1, 'ImageData dimensions');
+    assert(imageBack.data === data && imageBack.colorSpace === 'display-p3', 'ImageData payload');
+
+    const [, matrixEntry] = webExtras.domMatrix;
+    const matrix2D = new FakeMatrix([1, 2, 3, 4, 5, 6]);
+    const matrix2DBack = matrixEntry.from(matrixEntry.to(matrix2D));
+    assert(matrix2DBack instanceof FakeMatrix && matrix2DBack.is2D, '2D matrix');
+    assert(matrix2DBack.a === 1 && matrix2DBack.f === 6, '2D matrix values');
+    const matrix3DValues = Array.from({ length: 16 }, (_, i) => i + 1);
+    const matrix3D = new FakeMatrix(matrix3DValues);
+    const matrix3DBack = matrixEntry.from(matrixEntry.to(matrix3D));
+    assert(!matrix3DBack.is2D && matrix3DBack.m44 === 16, '3D matrix');
+    const matrixReadOnlyBack = webExtras.domMatrixReadOnly[1].from(
+      webExtras.domMatrixReadOnly[1].to(new FakeMatrixReadOnly([1, 0, 0, 1, 0, 0]))
+    );
+    assert(matrixReadOnlyBack instanceof FakeMatrixReadOnly, 'DOMMatrixReadOnly');
+
+    const [, pointEntry] = webExtras.domPoint;
+    const pointBack = pointEntry.from(pointEntry.to(new FakePoint(1, 2, 3, 4)));
+    assert(pointBack instanceof FakePoint && pointBack.w === 4, 'DOMPoint');
+    const pointReadOnlyBack = webExtras.domPointReadOnly[1].from(
+      webExtras.domPointReadOnly[1].to(new FakePointReadOnly(1, 2, 3, 4))
+    );
+    assert(pointReadOnlyBack instanceof FakePointReadOnly, 'DOMPointReadOnly');
+
+    const [, rectEntry] = webExtras.domRect;
+    const rectBack = rectEntry.from(rectEntry.to(new FakeRect(1, 2, 3, 4)));
+    assert(rectBack instanceof FakeRect && rectBack.height === 4, 'DOMRect');
+    const rectReadOnlyBack = webExtras.domRectReadOnly[1].from(
+      webExtras.domRectReadOnly[1].to(new FakeRectReadOnly(1, 2, 3, 4))
+    );
+    assert(rectReadOnlyBack instanceof FakeRectReadOnly, 'DOMRectReadOnly');
+
+    const [, quadEntry] = webExtras.domQuad;
+    const quad = new FakeQuad(
+      new FakePoint(1, 2, 0, 1),
+      new FakePoint(3, 4, 0, 1),
+      new FakePoint(5, 6, 0, 1),
+      new FakePoint(7, 8, 0, 1),
+    );
+    const quadBack = quadEntry.from(quadEntry.to(quad));
+    assert(quadBack instanceof FakeQuad, 'DOMQuad');
+    assert(quadBack.p4.x === 7 && quadBack.p4.y === 8, 'DOMQuad points');
+
+    const [, fileListEntry] = webExtras.fileList;
+    const file = new File(['hello'], 'a.txt', {
+      type: 'text/plain',
+      lastModified: 123,
+    });
+    const list = new FakeFileList([file]);
+    assert(fileListEntry.is(list), 'FileList is');
+    const listBack = fileListEntry.from(await fileListEntry.to(list));
+    assert(listBack instanceof FakeFileList, 'FileList from');
+    const files = [...listBack];
+    assert(files.length === 1 && files[0].name === 'a.txt', 'FileList file name');
+    assert(files[0].lastModified === 123, 'FileList file metadata');
+    assert(await files[0].text() === 'hello', 'FileList file bytes');
+  }
+  finally {
+    for (const name of names) {
+      if (saved[name] === undefined) delete globalThis[name];
+      else globalThis[name] = saved[name];
+    }
+  }
 }
 
 console.log('binary tests passed');
