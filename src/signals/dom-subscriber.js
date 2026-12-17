@@ -21,22 +21,20 @@ const sub = node => (shadows.get(node) ?? /** @type {Element} */(node)).querySel
  * @param {boolean} connected
  */
 const loop = (nodes, added, removed, connected) => {
-  for (let i = 0, node, observed; i < nodes.length; i++) {
+  for (let node, i = 0; i < nodes.length; i++) {
     node = nodes[i];
     if (connected) {
       if (!added.has(node)) {
         added.add(node);
         removed.delete(node);
-        observed = tracked.get(node);
-        if (observed) for (const [f, s] of observed) s.put(f)();
+        for (const [f, s] of (tracked.get(node) ?? _)) s.put(f)();
         loop(sub(node), added, removed, connected);
       }
     }
     else if (!removed.has(node)) {
       removed.add(node);
       added.delete(node);
-      observed = tracked.get(node);
-      if (observed) for (const [f, s] of observed) s.delete(f);
+      for (const [f, s] of (tracked.get(node) ?? _)) s.delete(f);
       loop(sub(node), added, removed, connected);
     }
   }

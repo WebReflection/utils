@@ -28,11 +28,11 @@ if (!known) {
     childList: true,
     subtree: true,
   };
-  
+
   const mo = new MutationObserver(mutations => {
     for (const s of subscribers) s(mutations);
   });
-  
+
   mo.observe(document, options);
 
   const method = 'attachShadow';
